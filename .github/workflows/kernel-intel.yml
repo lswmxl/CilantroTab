@@ -1,0 +1,89 @@
+name: kernel-intel
+
+# Build the fingerprint-chromium 148 kernel for Intel Macs (x86_64).
+# Upstream (adryfish) ships macOS arm64 only; this compiles the same 148
+# patch set for x64 using the ungoogled-chromium-macos build repo at the
+# tag that matches Chromium 148.0.7778.215, with its core submodule
+# replaced by adryfish's fingerprint-chromium 148 branch.
+
+on:
+  push:
+    branches: [intel-kernel]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 350
+    steps:
+      - name: Disk space before cleanup
+        run: |
+          df -h /
+          sw_vers
+          xcodebuild -version || true
+          sysctl -n machdep.cpu.brand_string || true
+          sysctl -n hw.memsize || true
+
+      - name: Free disk space
+        run: |
+          # Remove extra Xcode versions and simulators, keep the default one
+          ls /Applications | grep -i xcode || true
+          for x in /Applications/Xcode_*.app; do
+            cur="$(xcode-select -p | sed 's#/Contents/Developer##')"
+            if [ "$x" != "$cur" ]; then sudo rm -rf "$x" || true; fi
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator || true
+          rm -rf ~/Library/Developer/CoreSimulator || true
+          df -h /
+
+      - name: Fetch build repos
+        run: |
+          git clone --depth 1 --branch 148.0.7778.215-1.1 \
+            https://github.com/ungoogled-software/ungoogled-chromium-macos.git ucm
+          git clone --depth 1 --branch 148.0.7778.215 \
+            https://github.com/adryfish/fingerprint-chromium.git fc
+          rm -rf ucm/ungoogled-chromium
+          mv fc ucm/ungoogled-chromium
+          cat ucm/ungoogled-chromium/chromium_version.txt
+          ls ucm
+
+      - name: Install prerequisites
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          for pkg in coreutils readline ninja node esbuild typescript; do
+            brew list --formula "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+          done
+          brew list --formula python@3.13 >/dev/null 2>&1 || brew install python@3.13 || true
+          python3 -m pip install --user PySocks httplib2 2>/dev/null \
+            || python3 -m pip install --user --break-system-packages PySocks httplib2 || true
+          # build.sh (arm64 era) hardcodes /opt/homebrew for esbuild; shim it
+          sudo mkdir -p /opt/homebrew/bin
+          sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild
+          xcodebuild -downloadComponent MetalToolchain || echo "WARN: Metal toolchain download failed"
+          which python3; python3 --version; which ninja; which node
+
+      - name: Build x86_64 kernel
+        working-directory: ucm
+        run: |
+          set -o pipefail
+          ./build.sh x86_64 2>&1 | tee "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-intel-log
+          path: build-log.txt
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Upload kernel dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: fingerprint-chromium-148-x86_64-macos
+          path: ucm/build/*.dmg
+          retention-days: 3
+          if-no-files-found: warn
