@@ -1,35 +1,42 @@
 name: kernel-intel
 
-# Build the fingerprint-chromium 148 kernel for Intel Macs (x86_64).
-# Upstream (adryfish) ships macOS arm64 only; this compiles the same 148
-# patch set for x64 using the ungoogled-chromium-macos build repo at the
-# tag that matches Chromium 148.0.7778.215, with its core submodule
-# replaced by adryfish's fingerprint-chromium 148 branch.
+# Build the fingerprint-chromium 148 kernel for Intel Macs (x86_64) as a
+# relay across several jobs: upstream ships macOS arm64 only, and a full
+# Chromium build does not fit in one 6h job on the standard Intel runner.
+# Each leg compiles until its budget ends, snapshots the build tree to the
+# "build-state" release, and dispatches the next leg. See intel/relay.sh.
 
 on:
   push:
     branches: [intel-kernel]
   workflow_dispatch:
+    inputs:
+      fresh:
+        description: "Ignore saved build state and start over"
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
+  actions: write
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 350
     steps:
+      - name: Check out this repo (relay scripts)
+        uses: actions/checkout@v4
+
       - name: Disk space before cleanup
         run: |
           df -h /
           sw_vers
           xcodebuild -version || true
           sysctl -n machdep.cpu.brand_string || true
-          sysctl -n hw.memsize || true
 
       - name: Free disk space
         run: |
-          # Remove extra Xcode versions and simulators, keep the default one
           ls /Applications | grep -i xcode || true
           for x in /Applications/Xcode_*.app; do
             cur="$(xcode-select -p | sed 's#/Contents/Developer##')"
@@ -48,42 +55,36 @@ jobs:
           rm -rf ucm/ungoogled-chromium
           mv fc ucm/ungoogled-chromium
           cat ucm/ungoogled-chromium/chromium_version.txt
-          ls ucm
 
       - name: Install prerequisites
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          for pkg in coreutils readline ninja node esbuild typescript; do
+          for pkg in coreutils readline ninja node esbuild typescript zstd; do
             brew list --formula "$pkg" >/dev/null 2>&1 || brew install "$pkg"
           done
           brew list --formula python@3.13 >/dev/null 2>&1 || brew install python@3.13 || true
           python3 -m pip install --user PySocks httplib2 2>/dev/null \
             || python3 -m pip install --user --break-system-packages PySocks httplib2 || true
-          # build.sh (arm64 era) hardcodes /opt/homebrew for esbuild; shim it
           sudo mkdir -p /opt/homebrew/bin
-          sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild
+          sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild || true
           xcodebuild -downloadComponent MetalToolchain || echo "WARN: Metal toolchain download failed"
-          which python3; python3 --version; which ninja; which node
+          which python3; python3 --version; which ninja; which zstd
 
-      - name: Build x86_64 kernel
-        working-directory: ucm
+      - name: Relay build leg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRESH_START: ${{ inputs.fresh && '1' || '0' }}
         run: |
           set -o pipefail
-          ./build.sh x86_64 2>&1 | tee "$GITHUB_WORKSPACE/build-log.txt"
+          bash intel/relay.sh 2>&1 | tee relay-log.txt
 
-      - name: Upload build log
+      - name: Upload relay log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: kernel-intel-log
-          path: build-log.txt
+          path: |
+            relay-log.txt
+            ucm/build/ninja-log.txt
           retention-days: 3
           if-no-files-found: ignore
-
-      - name: Upload kernel dmg
-        uses: actions/upload-artifact@v4
-        with:
-          name: fingerprint-chromium-148-x86_64-macos
-          path: ucm/build/*.dmg
-          retention-days: 3
-          if-no-files-found: warn

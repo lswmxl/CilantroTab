@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# Relay driver for building fingerprint-chromium 148 (x86_64) across several
+# GitHub Actions jobs: each leg compiles until its time budget runs out, then
+# snapshots the build tree into a GitHub Release ("build-state") and triggers
+# the next leg. The final leg packages the app and publishes "kernel-result".
+#
+# Runs on the Actions runner with CWD = repo root; expects ./ucm to contain
+# ungoogled-chromium-macos @148.0.7778.215-1.1 with its core submodule
+# replaced by adryfish/fingerprint-chromium @148.0.7778.215.
+# Requires: GH_TOKEN (contents+actions write), gh, zstd, coreutils.
+set -uo pipefail
+
+REPO="${GITHUB_REPOSITORY:?}"
+STATE_TAG="build-state"
+RESULT_TAG="kernel-result"
+RESULT_FILE="fingerprint-chromium-148.0.7778.215-x86_64.zip"
+MAX_LEG=6
+ARCH="x86_64"
+START_TS="$(date +%s)"
+DEADLINE_TS=$((START_TS + 330 * 60))   # stop compiling by start+330min
+SNAP_RESERVE=2700                      # keep 45min for snapshot + upload
+WORK="$GITHUB_WORKSPACE"
+STATE_DL="$WORK/.state-dl"
+LEG=1
+RESTORED=0
+
+log() { echo "[relay $(date +%H:%M:%S)] $*"; }
+now() { date +%s; }
+
+# ---------------------------------------------------------------- state I/O
+state_valid() {
+  # $1 = dir containing state.json + parts; verifies part hashes
+  python3 - "$1" <<'PYEOF'
+import json, hashlib, os, sys
+d = sys.argv[1]
+try:
+    st = json.load(open(os.path.join(d, "state.json")))
+    for p in st["parts"]:
+        fp = os.path.join(d, p["name"])
+        h = hashlib.sha256()
+        with open(fp, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        if h.hexdigest() != p["sha256"]:
+            sys.exit(1)
+    print(st.get("leg", 1))
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
+PYEOF
+}
+
+restore_state() {
+  rm -rf "$STATE_DL"; mkdir -p "$STATE_DL"
+  if ! gh release view "$STATE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+    log "no saved state; starting fresh"
+    return 1
+  fi
+  log "downloading saved state..."
+  gh release download "$STATE_TAG" --repo "$REPO" --dir "$STATE_DL" || return 1
+  local prev_leg
+  prev_leg="$(state_valid "$STATE_DL")" || { log "saved state failed verification; starting fresh"; return 1; }
+  LEG=$((prev_leg + 1))
+  log "restoring state from leg $prev_leg (this is leg $LEG)..."
+  cat "$STATE_DL"/state.tar.zst.* | zstd -d -T0 | tar -xf - -C ucm || return 1
+  RESTORED=1
+  return 0
+}
+
+save_state() {
+  local progress="$1"
+  log "snapshotting build tree (leg $LEG, progress $progress)..."
+  df -h / | tail -1
+  local parts_dir="$WORK/.parts"
+  rm -rf "$parts_dir"; mkdir -p "$parts_dir"
+  tar --no-xattrs --exclude 'build/download_cache' -cf - -C ucm build \
+    | zstd -T0 -3 -q \
+    | split -b 1900m -a 3 - "$parts_dir/state.tar.zst." || return 1
+  ls -la "$parts_dir"
+  python3 - "$parts_dir" "$LEG" "$progress" <<'PYEOF'
+import json, hashlib, os, sys
+d, leg, progress = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+parts = []
+for name in sorted(os.listdir(d)):
+    if name.startswith("state.tar.zst."):
+        fp = os.path.join(d, name)
+        h = hashlib.sha256()
+        with open(fp, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        parts.append({"name": name, "sha256": h.hexdigest(),
+                      "size": os.path.getsize(fp)})
+json.dump({"leg": leg, "progress": progress, "parts": parts},
+          open(os.path.join(d, "state.json"), "w"))
+print("state.json:", len(parts), "parts")
+PYEOF
+  gh release delete "$STATE_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
+  gh release create "$STATE_TAG" --repo "$REPO" \
+    --title "build state (internal)" --notes "relay snapshot; delete after use" || return 1
+  local f
+  for f in "$parts_dir"/state.tar.zst.*; do
+    gh release upload "$STATE_TAG" --repo "$REPO" "$f" || return 1
+  done
+  # state.json goes last: it is the commit point for a valid snapshot
+  gh release upload "$STATE_TAG" --repo "$REPO" "$parts_dir/state.json" || return 1
+  log "snapshot uploaded"
+}
+
+trigger_next_leg() {
+  log "triggering leg $((LEG + 1))..."
+  gh workflow run kernel-intel.yml --repo "$REPO" --ref intel-kernel
+}
+
+# ---------------------------------------------------------------- phases
+run_setup() {
+  log "setup phase (fresh): fetch source, patch, gn gen"
+  cd "$WORK/ucm"
+  mkdir -p build/download_cache
+  ./retrieve_and_unpack_resource.sh -g "$ARCH"
+  mkdir -p build/src/out/Default
+  python3 ungoogled-chromium/utils/prune_binaries.py build/src ungoogled-chromium/pruning.list
+  python3 ungoogled-chromium/utils/patches.py apply build/src ungoogled-chromium/patches patches
+  python3 ungoogled-chromium/utils/domain_substitution.py apply \
+    -r ungoogled-chromium/domain_regex.list \
+    -f ungoogled-chromium/domain_substitution.list build/src
+  cat ungoogled-chromium/flags.gn flags.macos.gn > build/src/out/Default/args.gn
+  echo 'target_cpu = "x64"' >> build/src/out/Default/args.gn
+  mkdir -p build/src/third_party/llvm-build/Release+Asserts
+  mkdir -p build/src/third_party/rust-toolchain/bin
+  ./retrieve_and_unpack_resource.sh -p "$ARCH"
+  cd build/src
+  ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles
+  ./tools/rust/build_bindgen.py --skip-test
+  ./out/Default/gn gen out/Default --fail-on-unused-args
+  touch "$WORK/ucm/build/.setup-done"
+  cd "$WORK"
+  log "setup done"
+}
+
+run_compile() {
+  # echoes one of: done | partial | failed
+  local src="$WORK/ucm/build/src"
+  local nlog="$WORK/ucm/build/ninja-log.txt"
+  local budget_end=$((DEADLINE_TS - SNAP_RESERVE))
+  log "compile phase: ninja until $(date -r "$budget_end" +%H:%M:%S 2>/dev/null || echo "$budget_end")"
+  cd "$src"
+  ninja -C out/Default chrome chromedriver >>"$nlog" 2>&1 &
+  local npid=$!
+  local partial=0
+  while kill -0 "$npid" 2>/dev/null; do
+    if [ "$(now)" -ge "$budget_end" ]; then
+      log "time budget reached; stopping ninja gracefully"
+      kill -INT "$npid" 2>/dev/null || true
+      partial=1
+      # grace period, then escalate
+      local i=0
+      while kill -0 "$npid" 2>/dev/null && [ $i -lt 15 ]; do sleep 20; i=$((i + 1)); done
+      kill -TERM "$npid" 2>/dev/null || true
+      sleep 5
+      kill -KILL "$npid" 2>/dev/null || true
+      break
+    fi
+    sleep 20
+  done
+  wait "$npid" 2>/dev/null
+  local rc=$?
+  cd "$WORK"
+  if [ "$partial" = 1 ]; then echo "partial"; return 0; fi
+  if [ "$rc" = 0 ]; then echo "done"; return 0; fi
+  echo "failed"
+  return 0
+}
+
+run_package() {
+  log "package phase"
+  local src="$WORK/ucm/build/src"
+  cd "$src"
+  xattr -cs out/Default/Chromium.app 2>/dev/null || true
+  codesign --force --deep --sign - out/Default/Chromium.app \
+    || log "WARN: ad-hoc signing failed; shipping unsigned"
+  ditto -c -k --keepParent out/Default/Chromium.app "$WORK/$RESULT_FILE"
+  cd "$WORK"
+  ls -la "$RESULT_FILE"
+  python3 - "$RESULT_FILE" <<'PYEOF'
+import hashlib, json, os, sys
+fp = sys.argv[1]
+h = hashlib.sha256()
+with open(fp, "rb") as f:
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+json.dump({"file": os.path.basename(fp), "sha256": h.hexdigest(),
+           "size": os.path.getsize(fp)}, open("result.json", "w"))
+print("result.json written")
+PYEOF
+  gh release delete "$RESULT_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
+  gh release create "$RESULT_TAG" --repo "$REPO" \
+    --title "fingerprint-chromium 148 x86_64 (personal build)" \
+    --notes "Self-built Intel macOS kernel. Personal use; delete after download."
+  gh release upload "$RESULT_TAG" --repo "$REPO" "$RESULT_FILE" result.json
+  gh release delete "$STATE_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
+  log "result published and state cleaned up"
+}
+
+progress_line() {
+  grep -o '\[[0-9][0-9]*/[0-9][0-9]*\]' "$WORK/ucm/build/ninja-log.txt" 2>/dev/null | tail -1 || echo "unknown"
+}
+
+# ---------------------------------------------------------------- main
+log "leg starting; repo=$REPO"
+df -h / | tail -1
+
+if [ "${FRESH_START:-0}" = "1" ]; then
+  log "FRESH_START=1: ignoring saved state"
+  gh release delete "$STATE_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
+else
+  restore_state || true
+fi
+
+if [ "$LEG" -gt "$MAX_LEG" ]; then
+  log "ERROR: exceeded max legs ($MAX_LEG); stopping the relay"
+  exit 1
+fi
+log "this is leg $LEG (restored=$RESTORED)"
+
+if [ "$RESTORED" = 0 ] || [ ! -f "$WORK/ucm/build/.setup-done" ]; then
+  if ! run_setup; then
+    log "setup FAILED"
+    tail -50 "$WORK/ucm/build/ninja-log.txt" 2>/dev/null || true
+    exit 1
+  fi
+fi
+
+RESULT="$(run_compile)"
+PROG="$(progress_line)"
+log "compile result: $RESULT (progress $PROG)"
+
+case "$RESULT" in
+  done)
+    run_package
+    log "BUILD COMPLETE on leg $LEG"
+    ;;
+  partial)
+    save_state "$PROG" || { log "snapshot FAILED"; exit 1; }
+    trigger_next_leg
+    log "leg $LEG done; next leg triggered"
+    ;;
+  failed)
+    log "compile FAILED on leg $LEG; last log lines:"
+    tail -80 "$WORK/ucm/build/ninja-log.txt" 2>/dev/null || true
+    save_state "$PROG" || true
+    log "state saved for inspection; NOT chaining (needs a fix first)"
+    exit 1
+    ;;
+esac
