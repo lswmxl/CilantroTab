@@ -24,7 +24,7 @@ STATE_DL="$WORK/.state-dl"
 LEG=1
 RESTORED=0
 
-log() { echo "[relay $(date +%H:%M:%S)] $*"; }
+log() { echo "[relay $(date +%H:%M:%S)] $*" >&2; }
 now() { date +%s; }
 
 # ---------------------------------------------------------------- state I/O
@@ -138,8 +138,9 @@ run_setup() {
   log "setup done"
 }
 
+COMPILE_RESULT="failed"
 run_compile() {
-  # echoes one of: done | partial | failed
+  # sets COMPILE_RESULT to one of: done | partial | failed
   local src="$WORK/ucm/build/src"
   local nlog="$WORK/ucm/build/ninja-log.txt"
   local budget_end=$((DEADLINE_TS - SNAP_RESERVE))
@@ -148,7 +149,12 @@ run_compile() {
   ninja -C out/Default chrome chromedriver >>"$nlog" 2>&1 &
   local npid=$!
   local partial=0
+  local tick=0
   while kill -0 "$npid" 2>/dev/null; do
+    tick=$((tick + 1))
+    if [ $((tick % 15)) = 0 ]; then
+      log "progress: $(grep -o '\[[0-9][0-9]*/[0-9][0-9]*\]' "$nlog" 2>/dev/null | tail -1)"
+    fi
     if [ "$(now)" -ge "$budget_end" ]; then
       log "time budget reached; stopping ninja gracefully"
       kill -INT "$npid" 2>/dev/null || true
@@ -166,9 +172,9 @@ run_compile() {
   wait "$npid" 2>/dev/null
   local rc=$?
   cd "$WORK"
-  if [ "$partial" = 1 ]; then echo "partial"; return 0; fi
-  if [ "$rc" = 0 ]; then echo "done"; return 0; fi
-  echo "failed"
+  if [ "$partial" = 1 ]; then COMPILE_RESULT="partial"; return 0; fi
+  if [ "$rc" = 0 ]; then COMPILE_RESULT="done"; return 0; fi
+  COMPILE_RESULT="failed"
   return 0
 }
 
@@ -231,7 +237,8 @@ if [ "$RESTORED" = 0 ] || [ ! -f "$WORK/ucm/build/.setup-done" ]; then
   fi
 fi
 
-RESULT="$(run_compile)"
+run_compile
+RESULT="$COMPILE_RESULT"
 PROG="$(progress_line)"
 log "compile result: $RESULT (progress $PROG)"
 
