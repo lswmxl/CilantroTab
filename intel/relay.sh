@@ -14,7 +14,7 @@ REPO="${GITHUB_REPOSITORY:?}"
 STATE_TAG="build-state"
 RESULT_TAG="kernel-result"
 RESULT_FILE="fingerprint-chromium-148.0.7778.215-x86_64.zip"
-MAX_LEG=6
+MAX_LEG=20
 ARCH="x86_64"
 START_TS="$(date +%s)"
 DEADLINE_TS=$((START_TS + 330 * 60))   # stop compiling by start+330min
@@ -58,14 +58,60 @@ restore_state() {
     return 1
   fi
   log "downloading saved state..."
-  gh release download "$STATE_TAG" --repo "$REPO" --dir "$STATE_DL" || return 1
+  # state.json is the commit point; fetch it first so a half-uploaded or
+  # orphaned snapshot never triggers a multi-GB download
+  if ! gh release download "$STATE_TAG" --repo "$REPO" --dir "$STATE_DL" --pattern "state.json" >/dev/null 2>&1; then
+    log "no committed snapshot; starting fresh"
+    return 1
+  fi
+  local names
+  names="$(python3 -c 'import json,sys; [print(p["name"]) for p in json.load(open(sys.argv[1]))["parts"]]' "$STATE_DL/state.json")" \
+    || { log "state.json unreadable; starting fresh"; return 1; }
+  local n
+  for n in $names; do
+    gh release download "$STATE_TAG" --repo "$REPO" --dir "$STATE_DL" --pattern "$n" || return 1
+  done
   local prev_leg
   prev_leg="$(state_valid "$STATE_DL")" || { log "saved state failed verification; starting fresh"; return 1; }
   LEG=$((prev_leg + 1))
   log "restoring state from leg $prev_leg (this is leg $LEG)..."
-  cat "$STATE_DL"/state.tar.zst.* | zstd -d -T0 | tar -xf - -C ucm || return 1
+  local joined="$STATE_DL/.joined"
+  : > "$joined"
+  for n in $names; do cat "$STATE_DL/$n" >> "$joined"; done
+  zstd -d -T0 -c "$joined" | tar -xf - -C ucm || return 1
   RESTORED=1
   return 0
+}
+
+upload_retry() {
+  # $1 = file, $2 = release tag, $3 = extra flags (optional, e.g. --clobber)
+  local f="$1" tag="$2" extra="${3:-}"
+  local i
+  for i in 1 2 3 4 5; do
+    if gh release upload "$tag" --repo "$REPO" $extra "$f"; then return 0; fi
+    log "upload of $(basename "$f") failed (attempt $i/5); retrying in 30s"
+    sleep 30
+  done
+  return 1
+}
+
+cleanup_old_parts() {
+  # best effort: delete release assets that are not in the committed snapshot
+  python3 - "$1" "$REPO" "$STATE_TAG" <<'PYEOF' || true
+import json, subprocess, sys
+keep = {"state.json"} | {p["name"] for p in json.load(open(sys.argv[1]))["parts"]}
+repo, tag = sys.argv[2], sys.argv[3]
+out = subprocess.run(["gh", "api", f"repos/{repo}/releases/tags/{tag}"],
+                     capture_output=True, text=True)
+if out.returncode != 0:
+    sys.exit(0)
+for a in json.loads(out.stdout).get("assets", []):
+    if a["name"] not in keep:
+        subprocess.run(["gh", "api", "-X", "DELETE",
+                        f"repos/{repo}/releases/assets/{a['id']}"],
+                       capture_output=True)
+        print("deleted stale asset", a["name"])
+PYEOF
 }
 
 save_state() {
@@ -74,16 +120,21 @@ save_state() {
   df -h / | tail -1
   local parts_dir="$WORK/.parts"
   rm -rf "$parts_dir"; mkdir -p "$parts_dir"
+  # part names are unique per leg run: the release is never deleted/recreated,
+  # so an upload can never collide with a previous snapshot's asset names
+  # (the leg-2 failure: delete+recreate raced GitHub's async asset cleanup
+  # and part aac got HTTP 422 "name already exists")
+  local prefix="s${START_TS}"
   tar --no-xattrs --exclude 'build/download_cache' -cf - -C ucm build \
     | zstd -T0 -3 -q \
-    | split -b 1900m -a 3 - "$parts_dir/state.tar.zst." || return 1
+    | split -b 1900m -a 3 - "$parts_dir/${prefix}.tar.zst." || return 1
   ls -la "$parts_dir"
-  python3 - "$parts_dir" "$LEG" "$progress" <<'PYEOF'
+  python3 - "$parts_dir" "$LEG" "$progress" "$prefix" <<'PYEOF'
 import json, hashlib, os, sys
-d, leg, progress = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+d, leg, progress, prefix = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 parts = []
 for name in sorted(os.listdir(d)):
-    if name.startswith("state.tar.zst."):
+    if name.startswith(prefix + ".tar.zst."):
         fp = os.path.join(d, name)
         h = hashlib.sha256()
         with open(fp, "rb") as f:
@@ -95,16 +146,17 @@ json.dump({"leg": leg, "progress": progress, "parts": parts},
           open(os.path.join(d, "state.json"), "w"))
 print("state.json:", len(parts), "parts")
 PYEOF
-  gh release delete "$STATE_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
-  gh release create "$STATE_TAG" --repo "$REPO" \
-    --title "build state (internal)" --notes "relay snapshot; delete after use" || return 1
+  gh release view "$STATE_TAG" --repo "$REPO" >/dev/null 2>&1 \
+    || gh release create "$STATE_TAG" --repo "$REPO" \
+         --title "build state (internal)" --notes "relay snapshot; delete after use" || return 1
   local f
-  for f in "$parts_dir"/state.tar.zst.*; do
-    gh release upload "$STATE_TAG" --repo "$REPO" "$f" || return 1
+  for f in "$parts_dir"/${prefix}.tar.zst.*; do
+    upload_retry "$f" "$STATE_TAG" || return 1
   done
   # state.json goes last: it is the commit point for a valid snapshot
-  gh release upload "$STATE_TAG" --repo "$REPO" "$parts_dir/state.json" || return 1
+  upload_retry "$parts_dir/state.json" "$STATE_TAG" "--clobber" || return 1
   log "snapshot uploaded"
+  cleanup_old_parts "$parts_dir/state.json" || true
 }
 
 trigger_next_leg() {
@@ -203,7 +255,8 @@ PYEOF
   gh release create "$RESULT_TAG" --repo "$REPO" \
     --title "fingerprint-chromium 148 x86_64 (personal build)" \
     --notes "Self-built Intel macOS kernel. Personal use; delete after download."
-  gh release upload "$RESULT_TAG" --repo "$REPO" "$RESULT_FILE" result.json
+  upload_retry "$RESULT_FILE" "$RESULT_TAG" "--clobber"
+  upload_retry result.json "$RESULT_TAG" "--clobber"
   gh release delete "$STATE_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
   log "result published and state cleaned up"
 }
