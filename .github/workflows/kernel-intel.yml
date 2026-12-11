@@ -23,7 +23,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-26-intel
-    timeout-minutes: 350
+    timeout-minutes: 240
     steps:
       - name: Check out this repo (relay scripts)
         uses: actions/checkout@v4
@@ -57,10 +57,17 @@ jobs:
           cat ucm/ungoogled-chromium/chromium_version.txt
 
       - name: Install prerequisites
+        timeout-minutes: 30
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
           for pkg in coreutils readline ninja node esbuild typescript zstd; do
-            brew list --formula "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+            brew list --formula "$pkg" >/dev/null 2>&1 && continue
+            for attempt in 1 2 3; do
+              brew install "$pkg" && break
+              echo "WARN: brew install $pkg failed (attempt $attempt); retrying"
+              sleep 20
+            done
+            brew list --formula "$pkg" >/dev/null 2>&1 || { echo "ERROR: $pkg not installed"; exit 1; }
           done
           brew list --formula python@3.13 >/dev/null 2>&1 || brew install python@3.13 || true
           python3 -m pip install --user PySocks httplib2 2>/dev/null \
