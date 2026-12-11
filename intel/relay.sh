@@ -14,10 +14,10 @@ REPO="${GITHUB_REPOSITORY:?}"
 STATE_TAG="build-state"
 RESULT_TAG="kernel-result"
 RESULT_FILE="fingerprint-chromium-148.0.7778.215-x86_64.zip"
-MAX_LEG=20
+MAX_LEG=40
 ARCH="x86_64"
 START_TS="$(date +%s)"
-DEADLINE_TS=$((START_TS + 330 * 60))   # stop compiling by start+330min
+DEADLINE_TS=$((START_TS + 150 * 60))   # short legs: snapshot before runner-loss zone; compile stops SNAP_RESERVE earlier
 SNAP_RESERVE=2700                      # keep 45min for snapshot + upload
 WORK="$GITHUB_WORKSPACE"
 STATE_DL="$WORK/.state-dl"
@@ -198,7 +198,7 @@ run_compile() {
   local budget_end=$((DEADLINE_TS - SNAP_RESERVE))
   log "compile phase: ninja until $(date -r "$budget_end" +%H:%M:%S 2>/dev/null || echo "$budget_end")"
   cd "$src"
-  ninja -C out/Default chrome chromedriver >>"$nlog" 2>&1 &
+  ninja -j4 -C out/Default chrome chromedriver >>"$nlog" 2>&1 &
   local npid=$!
   local partial=0
   local tick=0
