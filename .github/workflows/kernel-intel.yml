@@ -36,6 +36,7 @@ jobs:
           sysctl -n machdep.cpu.brand_string || true
 
       - name: Free disk space
+        timeout-minutes: 25
         run: |
           ls /Applications | grep -i xcode || true
           for x in /Applications/Xcode_*.app; do
