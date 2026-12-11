@@ -61,22 +61,35 @@ jobs:
         timeout-minutes: 30
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
-          for pkg in coreutils readline ninja node esbuild typescript zstd; do
+          # Homebrew no longer ships Intel macOS bottles for many formulae
+          # (Tier 3 since 2026-09), so brew install falls back to source
+          # builds that take hours (node alone pulls 31 deps). Prefer
+          # binaries already on the runner, then official binary tarballs,
+          # and use brew only for small tools.
+          if ! command -v node >/dev/null 2>&1; then
+            echo "node missing; downloading official binary"
+            curl -fsSL -o /tmp/node.tar.gz https://nodejs.org/dist/v22.14.0/node-v22.14.0-darwin-x64.tar.gz
+            sudo tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1
+          fi
+          if ! command -v ninja >/dev/null 2>&1; then
+            echo "ninja missing; downloading official binary"
+            curl -fsSL -o /tmp/ninja.zip https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip
+            sudo unzip -o /tmp/ninja.zip -d /usr/local/bin
+          fi
+          for pkg in zstd esbuild typescript coreutils readline; do
+            command -v "$pkg" >/dev/null 2>&1 && continue
             brew list --formula "$pkg" >/dev/null 2>&1 && continue
-            for attempt in 1 2 3; do
-              brew install "$pkg" && break
-              echo "WARN: brew install $pkg failed (attempt $attempt); retrying"
-              sleep 20
-            done
-            brew list --formula "$pkg" >/dev/null 2>&1 || { echo "ERROR: $pkg not installed"; exit 1; }
+            brew install --force-bottle "$pkg" || echo "WARN: brew bottle install $pkg failed"
           done
-          brew list --formula python@3.13 >/dev/null 2>&1 || brew install python@3.13 || true
+          command -v esbuild >/dev/null 2>&1 || npm install -g esbuild || true
+          command -v tsc >/dev/null 2>&1 || npm install -g typescript || true
           python3 -m pip install --user PySocks httplib2 2>/dev/null \
             || python3 -m pip install --user --break-system-packages PySocks httplib2 || true
           sudo mkdir -p /opt/homebrew/bin
           sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild || true
           xcodebuild -downloadComponent MetalToolchain || echo "WARN: Metal toolchain download failed"
-          which python3; python3 --version; which ninja; which zstd
+          which python3; python3 --version; which ninja; ninja --version; which node; node --version; which zstd; zstd --version
+          command -v ninja >/dev/null && command -v node >/dev/null && command -v zstd >/dev/null
 
       - name: Relay build leg
         env:
