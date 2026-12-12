@@ -38,13 +38,33 @@ jobs:
       - name: Free disk space
         timeout-minutes: 25
         run: |
-          ls /Applications | grep -i xcode || true
-          for x in /Applications/Xcode_*.app; do
-            cur="$(xcode-select -p | sed 's#/Contents/Developer##')"
-            if [ "$x" != "$cur" ]; then sudo rm -rf "$x" || true; fi
-          done
-          sudo rm -rf /Library/Developer/CoreSimulator || true
-          rm -rf ~/Library/Developer/CoreSimulator || true
+          # Cleanup is best-effort: on slow runners rm -rf of old Xcodes
+          # can crawl for 40+ min and even ignore the step timeout.
+          # Bound it in-shell and proceed regardless; the build needs
+          # roughly 60 GB free.
+          avail=$(df -g / | awk 'NR==2 {print $4}')
+          echo "free space before cleanup: ${avail} GB"
+          if [ "$avail" -lt 70 ]; then
+            (
+              for x in /Applications/Xcode_*.app; do
+                cur="$(xcode-select -p | sed 's#/Contents/Developer##')"
+                if [ "$x" != "$cur" ]; then sudo rm -rf "$x" || true; fi
+              done
+              sudo rm -rf /Library/Developer/CoreSimulator || true
+              rm -rf ~/Library/Developer/CoreSimulator || true
+            ) &
+            cleanup_pid=$!
+            for i in $(seq 1 60); do
+              kill -0 "$cleanup_pid" 2>/dev/null || break
+              sleep 15
+            done
+            if kill -0 "$cleanup_pid" 2>/dev/null; then
+              echo "WARN: cleanup exceeded 15 min; killing and proceeding"
+              sudo pkill -9 -f "rm -rf /Applications/Xcode" || true
+              kill -9 "$cleanup_pid" 2>/dev/null || true
+            fi
+            wait "$cleanup_pid" 2>/dev/null || true
+          fi
           df -h /
 
       - name: Fetch build repos
