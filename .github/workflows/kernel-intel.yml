@@ -49,10 +49,18 @@ jobs:
 
       - name: Fetch build repos
         run: |
-          git clone --depth 1 --branch 148.0.7778.215-1.1 \
-            https://github.com/ungoogled-software/ungoogled-chromium-macos.git ucm
-          git clone --depth 1 --branch 148.0.7778.215 \
-            https://github.com/adryfish/fingerprint-chromium.git fc
+          for attempt in 1 2 3 4 5; do
+            git clone --depth 1 --branch 148.0.7778.215-1.1 \
+              https://github.com/ungoogled-software/ungoogled-chromium-macos.git ucm && break
+            echo "WARN: clone ucm failed (attempt $attempt); retrying"; rm -rf ucm; sleep 30
+          done
+          test -d ucm
+          for attempt in 1 2 3 4 5; do
+            git clone --depth 1 --branch 148.0.7778.215 \
+              https://github.com/adryfish/fingerprint-chromium.git fc && break
+            echo "WARN: clone fc failed (attempt $attempt); retrying"; rm -rf fc; sleep 30
+          done
+          test -d fc
           rm -rf ucm/ungoogled-chromium
           mv fc ucm/ungoogled-chromium
           cat ucm/ungoogled-chromium/chromium_version.txt
