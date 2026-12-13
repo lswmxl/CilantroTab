@@ -244,6 +244,9 @@ const RESTORE_SVG = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none"
    __ctShowTitlebar 显示；按钮点击时才现取桥接（桥接晚到也能用）。 */
 let _tbWired = false;
 function setupTitlebar() {
+  if (navigator.platform && navigator.platform.indexOf("Mac") === 0) {
+    document.body.classList.add("mac");
+  }
   $("#titlebar").classList.remove("hidden");
   if (_tbWired) return;
   _tbWired = true;

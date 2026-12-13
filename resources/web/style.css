@@ -606,3 +606,9 @@ label select:disabled, label input:disabled, .fld select:disabled, .fld input:di
 .seg-row select { grid-area: sel; }
 .noise-box { display: flex; flex-direction: column; }
 .noise-box .chk { flex: 1; align-items: center; margin: 0; }
+
+/* macOS：原生红绿灯在左上，隐藏自绘窗口按钮；窗口圆角由系统裁剪，
+   页面框架不再自带圆角（否则四角露黑） */
+body.mac::before { border-radius: 0; box-shadow: none; }
+body.mac .tb-btns { display: none; }
+body.mac #titlebar { padding-left: 84px; }

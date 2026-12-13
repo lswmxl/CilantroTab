@@ -331,11 +331,24 @@ fn main() {
             // Win11 由 wincl::init 在建窗后恢复原生阴影。非 Windows
             // 传 true 即 Tauri 默认值，行为不变。
             let builder_shadow = !cfg!(target_os = "windows");
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
+            let mut wb = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
                 .title("CilantroTab")
                 .inner_size(1280.0, 820.0)
-                .min_inner_size(980.0, 600.0)
-                .decorations(false)
+                .min_inner_size(980.0, 600.0);
+            // macOS 用系统原生红绿灯（左上）+ Overlay 标题栏；
+            // Windows/Linux 维持无边框 + 页面自绘标题栏。
+            #[cfg(target_os = "macos")]
+            {
+                wb = wb
+                    .decorations(true)
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                wb = wb.decorations(false);
+            }
+            wb
                 .shadow(builder_shadow)
                 .initialization_script(SHIM)
                 .on_page_load(|_win, payload| {
