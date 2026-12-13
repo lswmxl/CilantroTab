@@ -1905,7 +1905,7 @@ pub fn build_router(st: Arc<AppState>) -> Router {
     Router::new()
         .route("/", any(dispatch))
         .route("/{*path}", any(dispatch))
-        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(1024 * 1024 * 1024))
         .layer(middleware::from_fn(gate))
         .with_state(st)
 }
