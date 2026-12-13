@@ -1,0 +1,135 @@
+name: kernel150-intel
+
+# Build the fingerprint-chromium 148 kernel for Intel Macs (x86_64) as a
+# relay across several jobs: upstream ships macOS arm64 only, and a full
+# Chromium build does not fit in one 6h job on the standard Intel runner.
+# Each leg compiles until its budget ends, snapshots the build tree to the
+# "build-state" release, and dispatches the next leg. See intel/relay.sh.
+
+on:
+  push:
+    branches: [kernel150]
+  workflow_dispatch:
+    inputs:
+      fresh:
+        description: "Ignore saved build state and start over"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 240
+    steps:
+      - name: Check out this repo (relay scripts)
+        uses: actions/checkout@v4
+
+      - name: Disk space before cleanup
+        run: |
+          df -h /
+          sw_vers
+          xcodebuild -version || true
+          sysctl -n machdep.cpu.brand_string || true
+
+      - name: Free disk space
+        timeout-minutes: 25
+        run: |
+          # Cleanup is best-effort: on slow runners rm -rf of old Xcodes
+          # can crawl for 40+ min and even ignore the step timeout.
+          # Bound it in-shell and proceed regardless; the build needs
+          # roughly 60 GB free.
+          avail=$(df -g / | awk 'NR==2 {print $4}')
+          echo "free space before cleanup: ${avail} GB"
+          if [ "$avail" -lt 70 ]; then
+            (
+              for x in /Applications/Xcode_*.app; do
+                cur="$(xcode-select -p | sed 's#/Contents/Developer##')"
+                if [ "$x" != "$cur" ]; then sudo rm -rf "$x" || true; fi
+              done
+              sudo rm -rf /Library/Developer/CoreSimulator || true
+              rm -rf ~/Library/Developer/CoreSimulator || true
+            ) &
+            cleanup_pid=$!
+            for i in $(seq 1 60); do
+              kill -0 "$cleanup_pid" 2>/dev/null || break
+              sleep 15
+            done
+            if kill -0 "$cleanup_pid" 2>/dev/null; then
+              echo "WARN: cleanup exceeded 15 min; killing and proceeding"
+              sudo pkill -9 -f "rm -rf /Applications/Xcode" || true
+              kill -9 "$cleanup_pid" 2>/dev/null || true
+            fi
+            wait "$cleanup_pid" 2>/dev/null || true
+          fi
+          df -h /
+
+      - name: Fetch build repos
+        run: |
+          for attempt in 1 2 3 4 5; do
+            git clone --depth 1 --branch 150.0.7871.46-1.1 \
+              https://github.com/ungoogled-software/ungoogled-chromium-macos.git ucm && break
+            echo "WARN: clone ucm failed (attempt $attempt); retrying"; rm -rf ucm; sleep 30
+          done
+          test -d ucm
+          # patched core (ungoogled 150.0.7871.186-1 + fingerprint dual-rule
+          # patches) ships in this repo under kernel150/core
+          rm -rf ucm/ungoogled-chromium
+          cp -r kernel150/core ucm/ungoogled-chromium
+          cat ucm/ungoogled-chromium/chromium_version.txt
+
+      - name: Install prerequisites
+        timeout-minutes: 30
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          # Homebrew no longer ships Intel macOS bottles for many formulae
+          # (Tier 3 since 2026-09), so brew install falls back to source
+          # builds that take hours (node alone pulls 31 deps). Prefer
+          # binaries already on the runner, then official binary tarballs,
+          # and use brew only for small tools.
+          if ! command -v node >/dev/null 2>&1; then
+            echo "node missing; downloading official binary"
+            curl -fsSL -o /tmp/node.tar.gz https://nodejs.org/dist/v22.14.0/node-v22.14.0-darwin-x64.tar.gz
+            sudo tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1
+          fi
+          if ! command -v ninja >/dev/null 2>&1; then
+            echo "ninja missing; downloading official binary"
+            curl -fsSL -o /tmp/ninja.zip https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip
+            sudo unzip -o /tmp/ninja.zip -d /usr/local/bin
+          fi
+          for pkg in zstd esbuild typescript coreutils readline; do
+            command -v "$pkg" >/dev/null 2>&1 && continue
+            brew list --formula "$pkg" >/dev/null 2>&1 && continue
+            brew install --force-bottle "$pkg" || echo "WARN: brew bottle install $pkg failed"
+          done
+          command -v esbuild >/dev/null 2>&1 || npm install -g esbuild || true
+          command -v tsc >/dev/null 2>&1 || npm install -g typescript || true
+          python3 -m pip install --user PySocks httplib2 2>/dev/null \
+            || python3 -m pip install --user --break-system-packages PySocks httplib2 || true
+          sudo mkdir -p /opt/homebrew/bin
+          sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild || true
+          xcodebuild -downloadComponent MetalToolchain || echo "WARN: Metal toolchain download failed"
+          which python3; python3 --version; which ninja; ninja --version; which node; node --version; which zstd; zstd --version
+          command -v ninja >/dev/null && command -v node >/dev/null && command -v zstd >/dev/null
+
+      - name: Relay build leg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRESH_START: ${{ inputs.fresh && '1' || '0' }}
+        run: |
+          set -o pipefail
+          bash intel/relay.sh 2>&1 | tee relay-log.txt
+
+      - name: Upload relay log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel150-intel-log
+          path: |
+            relay-log.txt
+            ucm/build/ninja-log.txt
+          retention-days: 3
+          if-no-files-found: ignore

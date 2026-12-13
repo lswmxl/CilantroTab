@@ -11,9 +11,9 @@
 set -uo pipefail
 
 REPO="${GITHUB_REPOSITORY:?}"
-STATE_TAG="build-state"
-RESULT_TAG="kernel-result"
-RESULT_FILE="fingerprint-chromium-148.0.7778.215-x86_64.zip"
+STATE_TAG="build-state-150"
+RESULT_TAG="kernel150-result"
+RESULT_FILE="fingerprint-chromium-150.0.7871.186-x86_64.zip"
 MAX_LEG=40
 ARCH="x86_64"
 START_TS="$(date +%s)"
@@ -161,7 +161,7 @@ PYEOF
 
 trigger_next_leg() {
   log "triggering leg $((LEG + 1))..."
-  gh workflow run kernel-intel.yml --repo "$REPO" --ref intel-kernel
+  gh workflow run kernel150-intel.yml --repo "$REPO" --ref kernel150
 }
 
 # ---------------------------------------------------------------- phases
@@ -253,7 +253,7 @@ print("result.json written")
 PYEOF
   gh release delete "$RESULT_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
   gh release create "$RESULT_TAG" --repo "$REPO" \
-    --title "fingerprint-chromium 148 x86_64 (personal build)" \
+    --title "fingerprint-chromium 150 dual-rule x86_64 (personal build)" \
     --notes "Self-built Intel macOS kernel. Personal use; delete after download."
   upload_retry "$RESULT_FILE" "$RESULT_TAG" "--clobber"
   upload_retry result.json "$RESULT_TAG" "--clobber"
