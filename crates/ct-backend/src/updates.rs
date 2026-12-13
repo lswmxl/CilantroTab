@@ -111,9 +111,8 @@ pub fn latest_chromium() -> Option<Value> {
         "windows" => asset_info(&rel, |n| {
             n.starts_with("ungoogled-chromium_") && n.ends_with("_windows_x64.zip")
         }),
-        "macos" => asset_info(&rel, |n| {
-            n.starts_with("ungoogled-chromium_") && n.ends_with("_macos.dmg")
-        }),
+        // 个人版（Intel 自编内核）：禁用内核在线更新，避免被换回上游 arm64 dmg。
+        "macos" => None,
         _ => asset_info(&rel, |n| {
             n.starts_with("ungoogled-chromium-") && n.ends_with("_linux.tar.xz")
         }),

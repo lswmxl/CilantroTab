@@ -34,7 +34,17 @@ pub fn resource_dir() -> PathBuf {
     if !v.is_empty() {
         return PathBuf::from(v);
     }
-    exe_dir()
+    let dir = exe_dir();
+    // macOS .app：Tauri 把 bundle resources 放在 Contents/Resources，
+    // exe 在 Contents/MacOS；exe 同目录没有 kernel.json 时回退到 ../Resources。
+    if !dir.join("kernel.json").exists() {
+        if let Some(res) = dir.parent().map(|p| p.join("Resources")) {
+            if res.join("kernel.json").exists() {
+                return res;
+            }
+        }
+    }
+    dir
 }
 
 fn portable_dir() -> Option<PathBuf> {

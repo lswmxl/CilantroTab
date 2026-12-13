@@ -6,16 +6,8 @@
  "size": 189767686,
  "sources": [
   {
-   "name": "GitHub 直连",
-   "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/{file}"
-  },
-  {
-   "name": "公共镜像 gh-proxy",
-   "url": "https://gh-proxy.com/https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/{file}"
-  },
-  {
-   "name": "公共镜像 ghfast",
-   "url": "https://ghfast.top/https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/{file}"
+   "name": "个人版",
+   "url": "https://github.com/lswmxl/CilantroTab/releases/download/kernel-result/{file}"
   }
  ],
  "version": "148.0.7778.215",
@@ -29,11 +21,11 @@
    "kind": "zip"
   },
   "macos": {
-   "file": "ungoogled-chromium_148.0.7778.215-1.1_macos.dmg",
-   "sha256": "b72f091e2e1a7583eed389c4b8e3534ed355e568af8c8bbf8fc30a25e23ca679",
-   "size": 140187500,
+   "file": "fingerprint-chromium-148.0.7778.215-x86_64.zip",
+   "sha256": "9e7666d2652d115bac65a9aee0726f956c6454e08618b8a1e0bd7ab48c2e1a00",
+   "size": 164915129,
    "exe_name": "Chromium",
-   "kind": "dmg"
+   "kind": "zip"
   },
   "linux": {
    "file": "ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz",

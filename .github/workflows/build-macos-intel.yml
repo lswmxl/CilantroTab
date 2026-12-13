@@ -1,0 +1,79 @@
+name: build-macos-intel
+
+# 个人版：Intel Mac (x86_64) 程序构建，预置自编 148 内核清单。
+# 只在小号 fork 的 intel-app 分支跑，产物发 fork 的 intel-app-personal
+# Release，不进公开仓。
+
+on:
+  push:
+    branches: [intel-app]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Tauri CLI
+        run: npm i -g "@tauri-apps/cli@^2"
+
+      - name: Tauri build
+        working-directory: crates/ct-app
+        run: tauri build
+
+      - name: Verify bundle contents
+        run: |
+          APP=$(ls -d target/release/bundle/macos/*.app)
+          echo "app: $APP"
+          file "$APP/Contents/MacOS/"*
+          for f in kernel.json persona_catalog.json web/index.html; do
+            test -e "$APP/Contents/Resources/$f" || { echo "MISSING $f"; find "$APP" -maxdepth 4 | head -50; exit 1; }
+            echo "ok $f"
+          done
+          grep -o 'fingerprint-chromium-148[^"]*\.zip' "$APP/Contents/Resources/kernel.json"
+
+      - name: Package personal edition
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p dist/CilantroTab-intel-personal
+          APP=$(ls -d target/release/bundle/macos/*.app)
+          ditto "$APP" "dist/CilantroTab-intel-personal/CilantroTab.app"
+          # 内核 zip 一并打包：可手动导入，也可由程序按清单从 kernel-result 下载
+          gh release download kernel-result \
+            --pattern 'fingerprint-chromium-148.0.7778.215-x86_64.zip' \
+            --dir dist/CilantroTab-intel-personal
+          ls -la dist/CilantroTab-intel-personal
+          ditto -c -k --keepParent dist/CilantroTab-intel-personal \
+            CilantroTab-v1.1.2-macos-intel-personal.zip
+          ls -la CilantroTab-v1.1.2-macos-intel-personal.zip
+          gh release view intel-app-personal >/dev/null 2>&1 || \
+            gh release create intel-app-personal \
+              --title "CilantroTab Intel 个人版" \
+              --notes "Intel Mac 个人版：程序 + 自编 148 x86_64 内核。自用，不分发。"
+          gh release upload intel-app-personal \
+            CilantroTab-v1.1.2-macos-intel-personal.zip --clobber
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CilantroTab-macos-intel-personal
+          path: CilantroTab-v1.1.2-macos-intel-personal.zip
+          if-no-files-found: error
