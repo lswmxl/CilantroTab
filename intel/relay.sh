@@ -21,6 +21,25 @@ DEADLINE_TS=$((START_TS + 150 * 60))   # short legs: snapshot before runner-loss
 SNAP_RESERVE=2700                      # keep 45min for snapshot + upload
 WORK="$GITHUB_WORKSPACE"
 STATE_DL="$WORK/.state-dl"
+
+# retrieve_and_unpack_resource.sh resolves its root with `greadlink -f`.
+# coreutils has no Intel bottle anymore, so greadlink is usually missing;
+# the script then falls back to _root_dir=. and creates RELATIVE toolchain
+# symlinks (./build/src/...) that dangle from inside rust-toolchain/bin,
+# which silently breaks cargo/rustc/bindgen (leg 1 failure, 2026-12-13).
+# Shim greadlink with python3 realpath so paths come out absolute.
+if ! command -v greadlink >/dev/null 2>&1; then
+  mkdir -p "$WORK/.shim"
+  cat > "$WORK/.shim/greadlink" <<'SHIMEOF'
+#!/bin/sh
+# minimal greadlink -f: print canonical path of last argument
+for last; do :; done
+python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$last"
+SHIMEOF
+  chmod +x "$WORK/.shim/greadlink"
+  PATH="$WORK/.shim:$PATH"
+  export PATH
+fi
 LEG=1
 RESTORED=0
 
@@ -164,6 +183,46 @@ trigger_next_leg() {
   gh workflow run kernel150-intel.yml --repo "$REPO" --ref kernel150
 }
 
+# Repair toolchain symlinks that may dangle (see greadlink note above) and
+# make sure bindgen exists before ninja starts. Idempotent; runs every leg
+# so a snapshot taken with broken links heals itself on restore.
+fix_link() {
+  # $1 = absolute target, $2 = link path; only touch missing/broken links
+  if [ -e "$1" ] && [ ! -e "$2" ]; then
+    mkdir -p "$(dirname "$2")"
+    rm -f "$2"
+    ln -s "$1" "$2"
+    log "repaired symlink $2 -> $1"
+  fi
+}
+
+ensure_toolchain() {
+  local src="$WORK/ucm/build/src"
+  local rust="$src/third_party/rust-toolchain"
+  local llvm_bin="$src/third_party/llvm-build/Release+Asserts/bin"
+  fix_link "$rust/rustc/bin/rustc" "$rust/bin/rustc"
+  fix_link "$rust/cargo/bin/cargo" "$rust/bin/cargo"
+  fix_link "$rust/rustfmt-preview/bin/rustfmt" "$rust/bin/rustfmt"
+  fix_link "$rust/rust-std-x86_64-apple-darwin/lib/rustlib/x86_64-apple-darwin/lib" \
+           "$rust/rustc/lib/rustlib/x86_64-apple-darwin/lib"
+  fix_link "$rust/rustc/lib" "$rust/rustfmt-preview/lib"
+  fix_link "$llvm_bin/llvm-install-name-tool" "$llvm_bin/install_name_tool"
+  if [ ! -x "$rust/bin/cargo" ] || [ ! -x "$rust/bin/rustc" ]; then
+    log "ERROR: rust toolchain incomplete (cargo/rustc missing under $rust/bin)"
+    ls -la "$rust/bin" 2>/dev/null || true
+    return 1
+  fi
+  if [ ! -x "$rust/bin/bindgen" ]; then
+    log "bindgen missing; building it now"
+    ( cd "$src" && ./tools/rust/build_bindgen.py --skip-test ) || return 1
+  fi
+  if [ ! -x "$rust/bin/bindgen" ]; then
+    log "ERROR: bindgen still missing after build_bindgen.py"
+    return 1
+  fi
+  log "toolchain OK: $("$rust/bin/rustc" --version 2>/dev/null || echo 'rustc ?'), bindgen present"
+}
+
 # ---------------------------------------------------------------- phases
 run_setup() {
   log "setup phase (fresh): fetch source, patch, gn gen"
@@ -184,6 +243,12 @@ run_setup() {
   cd build/src
   ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles
   ./tools/rust/build_bindgen.py --skip-test
+  # fail setup loudly instead of snapshotting a tree ninja cannot build
+  if [ ! -x third_party/rust-toolchain/bin/bindgen ]; then
+    log "ERROR: bindgen missing after build_bindgen.py; setup incomplete"
+    cd "$WORK"
+    return 1
+  fi
   ./out/Default/gn gen out/Default --fail-on-unused-args
   touch "$WORK/ucm/build/.setup-done"
   cd "$WORK"
@@ -288,6 +353,11 @@ if [ "$RESTORED" = 0 ] || [ ! -f "$WORK/ucm/build/.setup-done" ]; then
     tail -50 "$WORK/ucm/build/ninja-log.txt" 2>/dev/null || true
     exit 1
   fi
+fi
+
+if ! ensure_toolchain; then
+  log "toolchain check FAILED; not starting ninja"
+  exit 1
 fi
 
 run_compile
