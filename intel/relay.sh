@@ -94,26 +94,67 @@ restore_state() {
   fi
   log "downloading saved state..."
   # state.json is the commit point; fetch it first so a half-uploaded or
-  # orphaned snapshot never triggers a multi-GB download
-  if ! gh release download "$STATE_TAG" --repo "$REPO" --dir "$STATE_DL" --pattern "state.json" >/dev/null 2>&1; then
-    log "no committed snapshot; starting fresh"
-    return 1
+  # orphaned snapshot never triggers a multi-GB download. Once a committed
+  # snapshot exists, ANY download/verify/extract failure must retry and then
+  # abort the leg -- never fall into fresh setup (run 26: part download
+  # timed out, caller read it as "no state", fresh setup died on DNS and
+  # would have thrown away 24 legs of progress).
+  local sj_ok=0 sj_err=""
+  for i in 1 2 3 4 5; do
+    rm -f "$STATE_DL/state.json"
+    if sj_err="$(gh release download "$STATE_TAG" --repo "$REPO" --dir "$STATE_DL" --pattern "state.json" 2>&1 >/dev/null)"; then
+      sj_ok=1; break
+    fi
+    case "$sj_err" in *"no assets"*|*"not found"*|*"Not Found"*) break;; esac
+    log "state.json download failed (try $i): $sj_err"
+    sleep 20
+  done
+  if [ "$sj_ok" != 1 ]; then
+    case "$sj_err" in
+      *"no assets"*|*"not found"*|*"Not Found"*)
+        log "no committed snapshot; starting fresh"; return 1;;
+      *)
+        log "ERROR: cannot fetch committed state.json; aborting leg instead of fresh setup"
+        exit 1;;
+    esac
   fi
   local names
   names="$(python3 -c 'import json,sys; [print(p["name"]) for p in json.load(open(sys.argv[1]))["parts"]]' "$STATE_DL/state.json")" \
-    || { log "state.json unreadable; starting fresh"; return 1; }
-  local n
-  for n in $names; do
-    gh release download "$STATE_TAG" --repo "$REPO" --dir "$STATE_DL" --pattern "$n" || return 1
+    || { log "ERROR: committed state.json unreadable; aborting leg instead of fresh setup"; exit 1; }
+  local n attempt prev_leg=""
+  for attempt in 1 2; do
+    for n in $names; do
+      local dl_ok=0
+      for i in 1 2 3 4 5; do
+        rm -f "$STATE_DL/$n"
+        if gh release download "$STATE_TAG" --repo "$REPO" --dir "$STATE_DL" --pattern "$n"; then
+          dl_ok=1; break
+        fi
+        log "download of $n failed (attempt $attempt, try $i/5); retrying in 30s"
+        sleep 30
+      done
+      if [ "$dl_ok" != 1 ]; then
+        log "ERROR: cannot download snapshot part $n; aborting leg instead of fresh setup"
+        exit 1
+      fi
+    done
+    if prev_leg="$(state_valid "$STATE_DL")"; then break; fi
+    log "saved state failed verification (attempt $attempt); re-downloading"
+    prev_leg=""
   done
-  local prev_leg
-  prev_leg="$(state_valid "$STATE_DL")" || { log "saved state failed verification; starting fresh"; return 1; }
+  if [ -z "$prev_leg" ]; then
+    log "ERROR: saved state failed verification twice; aborting leg instead of fresh setup"
+    exit 1
+  fi
   LEG=$((prev_leg + 1))
   log "restoring state from leg $prev_leg (this is leg $LEG)..."
   local joined="$STATE_DL/.joined"
   : > "$joined"
   for n in $names; do cat "$STATE_DL/$n" >> "$joined"; done
-  zstd -d -T0 -c "$joined" | tar -xf - -C ucm || return 1
+  if ! zstd -d -T0 -c "$joined" | tar -xf - -C ucm; then
+    log "ERROR: snapshot extract failed; aborting leg instead of fresh setup"
+    exit 1
+  fi
   RESTORED=1
   return 0
 }
