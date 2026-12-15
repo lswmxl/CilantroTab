@@ -14,7 +14,7 @@ REPO="${GITHUB_REPOSITORY:?}"
 STATE_TAG="build-state-150"
 RESULT_TAG="kernel150-result"
 RESULT_FILE="fingerprint-chromium-150.0.7871.186-x86_64.zip"
-MAX_LEG=40
+MAX_LEG=150
 ARCH="x86_64"
 START_TS="$(date +%s)"
 DEADLINE_TS=$((START_TS + 150 * 60))   # short legs: snapshot before runner-loss zone; compile stops SNAP_RESERVE earlier
@@ -72,9 +72,25 @@ PYEOF
 
 restore_state() {
   rm -rf "$STATE_DL"; mkdir -p "$STATE_DL"
-  if ! gh release view "$STATE_TAG" --repo "$REPO" >/dev/null 2>&1; then
-    log "no saved state; starting fresh"
-    return 1
+  # transient gh failures must not be read as "no state" (leg 23 fell into
+  # a fresh setup and died); retry, and only a real not-found means fresh
+  local view_ok=0 view_err="" i
+  for i in 1 2 3 4 5; do
+    if view_err="$(gh release view "$STATE_TAG" --repo "$REPO" 2>&1 >/dev/null)"; then
+      view_ok=1; break
+    fi
+    case "$view_err" in *"not found"*|*"Not Found"*) break;; esac
+    log "gh release view failed (try $i): $view_err"
+    sleep 20
+  done
+  if [ "$view_ok" != 1 ]; then
+    case "$view_err" in
+      *"not found"*|*"Not Found"*)
+        log "no saved state; starting fresh"; return 1;;
+      *)
+        log "ERROR: cannot check saved state; aborting leg instead of fresh setup"
+        exit 1;;
+    esac
   fi
   log "downloading saved state..."
   # state.json is the commit point; fetch it first so a half-uploaded or
