@@ -260,6 +260,10 @@ PYEOF
 }
 
 trigger_next_leg() {
+  if [ -f "$WORK/intel/PAUSE_SINGLE" ]; then
+    log "intel/PAUSE_SINGLE present; not chaining (shard production takes over)"
+    return 0
+  fi
   log "triggering leg $((LEG + 1))..."
   gh workflow run kernel150-intel.yml --repo "$REPO" --ref kernel150
 }
@@ -413,6 +417,10 @@ progress_line() {
 
 # ---------------------------------------------------------------- main
 log "leg starting; repo=$REPO"
+if [ -f "$WORK/intel/PAUSE_SINGLE" ]; then
+  log "intel/PAUSE_SINGLE present; single line paused, exiting without touching state"
+  exit 0
+fi
 df -h / | tail -1
 
 if [ "${FRESH_START:-0}" = "1" ]; then
