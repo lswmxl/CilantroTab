@@ -189,8 +189,16 @@ run_shard() {
   if [ "$changed_count" -gt 0 ]; then
     ( cd "$OUT" && tar -cf - -T "$WORK/changed.txt" ) | tar -xf - -C "$pkg/files"
   fi
+  sync 2>/dev/null || true
   cp "$OUT/.ninja_log" "$pkg/ninja_log" 2>/dev/null || true
   cp "$OUT/.ninja_deps" "$pkg/ninja_deps" 2>/dev/null || true
+  local log_sz deps_sz
+  log_sz="$(stat -f%z "$pkg/ninja_log" 2>/dev/null || echo missing)"
+  deps_sz="$(stat -f%z "$pkg/ninja_deps" 2>/dev/null || echo missing)"
+  log "shard $SHARD_INDEX ninja_log=$log_sz ninja_deps=$deps_sz"
+  if [ "$log_sz" = 0 ] || [ "$log_sz" = missing ] || [ "$deps_sz" = 0 ] || [ "$deps_sz" = missing ]; then
+    echo "::warning::shard $SHARD_INDEX empty/missing ninja log/deps (log=$log_sz deps=$deps_sz)"
+  fi
   cp "$WORK/plan.json" "$pkg/plan.json"
   python3 - "$pkg/shard-result.json" "$SHARD_INDEX" "$BASE_LEG" "$prog" "$changed_count" <<'PYEOF'
 import json, sys
@@ -324,9 +332,16 @@ json.dump({"mode": sys.argv[2], "base_leg": int(sys.argv[3]),
           open(sys.argv[1], "w"))
 PYEOF
   cat "$WORK/merge-result.json"
+  echo "::notice::merge remaining before=$before after=$after reduction=$((before - after))"
+  # publish result where the watcher can read it unauthenticated
+  # (artifacts/job logs need auth; release assets do not)
+  ensure_release "$SHARDS_TAG" "shard outputs (internal)" || true
+  cp "$WORK/merge-result.json" "$WORK/merge-result-${ROUND_ID}.json"
+  upload_retry "$WORK/merge-result-${ROUND_ID}.json" "$SHARDS_TAG" "--clobber" || true
   # gate: merge must clearly reduce remaining work, else discard everything
   if [ "$after" -ge "$before" ] || [ $((before - after)) -lt 400 ]; then
     log "ERROR: merge gate FAILED (reduction $((before - after))); discarding, base snapshot untouched"
+    echo "::error::merge gate FAILED before=$before after=$after reduction=$((before - after))"
     exit 1
   fi
   log "merge gate passed: reduced remaining by $((before - after)) edges"

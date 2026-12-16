@@ -357,9 +357,17 @@ def cmd_merge_deps(base, others):
     version, _, merged = parse_deps(base)
     total = len(merged)
     for path in others:
-        if not os.path.exists(path):
+        if not os.path.exists(path) or os.path.getsize(path) == 0:
+            # Run #2: shard 3 shipped a 0-byte ninja_deps (and shards 2/3
+            # 0-byte ninja_log); crashing merge on it wastes the whole
+            # round. Skip it: those edges may re-dirty, gate decides.
+            print(f"WARN: skipping missing/empty deps file {path}")
             continue
-        v, _, deps = parse_deps(path)
+        try:
+            v, _, deps = parse_deps(path)
+        except Exception as e:
+            print(f"WARN: skipping unparsable deps file {path}: {e}")
+            continue
         if v != version:
             raise ValueError(f"version mismatch {v} vs {version}")
         merged.update(deps)
