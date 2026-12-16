@@ -162,10 +162,34 @@ restore_state() {
 upload_retry() {
   # $1 = file, $2 = release tag, $3 = extra flags (optional, e.g. --clobber)
   local f="$1" tag="$2" extra="${3:-}"
-  local i
+  local i name size
+  name="$(basename "$f")"
+  size="$(stat -f%z "$f" 2>/dev/null || stat -c%s "$f")"
   for i in 1 2 3 4 5; do
     if gh release upload "$tag" --repo "$REPO" $extra "$f"; then return 0; fi
-    log "upload of $(basename "$f") failed (attempt $i/5); retrying in 30s"
+    log "upload of $name failed (attempt $i/5); checking whether it landed"
+    # The upload may have completed server-side despite a client timeout
+    # (leg 32, run 34: asset created at full size, plain retries then hit
+    # "asset under the same name already exists" and the snapshot died).
+    # A same-name asset with matching size counts as success.
+    if python3 - "$REPO" "$tag" "$name" "$size" <<'PYEOF'
+import json, subprocess, sys
+repo, tag, name, size = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+out = subprocess.run(["gh", "api", f"repos/{repo}/releases/tags/{tag}"],
+                     capture_output=True, text=True)
+if out.returncode != 0:
+    sys.exit(1)
+for a in json.loads(out.stdout).get("assets", []):
+    if a["name"] == name and a["size"] == size and a.get("state") == "uploaded":
+        sys.exit(0)
+sys.exit(1)
+PYEOF
+    then
+      log "asset $name already uploaded at matching size; treating as success"
+      return 0
+    fi
+    # Clear any partial same-name asset so the retry cannot collide with it.
+    extra="--clobber"
     sleep 30
   done
   return 1
