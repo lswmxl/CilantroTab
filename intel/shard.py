@@ -166,7 +166,7 @@ def compute_dirty(outdir, edges):
         if rule == "phony":
             continue
         if is_dirty(idx, set()):
-            result.append(outs[0])
+            result.append((outs[0], rule, inputs))
     return result
 
 
@@ -181,14 +181,46 @@ def shard_key(output):
 
 def cmd_plan(outdir, shard, nshards, plan_path):
     edges = parse_build_ninja(outdir)
-    dirty_outputs = compute_dirty(outdir, edges)
-    groups = {}
-    for out in dirty_outputs:
-        groups.setdefault(shard_key(out), []).append(out)
+    dirty = compute_dirty(outdir, edges)
+    # Run #4 post-mortem: partitioning ALL dirty outputs by directory made
+    # every shard's dependency closure start with the same prerequisite
+    # compiles (archive/link targets pull in whole directories): 3 shards
+    # built 1025 edges but only 475 unique files, merge reduction 102.
+    # While plenty of compile edges remain, shard ONLY .o outputs: each
+    # shard compiles a disjoint set of objects; shared gen/PCH
+    # prerequisites are rebuilt per shard but are comparatively cheap.
+    # Archives/links/bundles stay dirty for the tail phase, where the
+    # fallback below partitions everything (remaining is small then, or
+    # a single-line leg can finish it).
+    compiles = [d for d in dirty if d[0].endswith(".o")]
+    candidates = compiles if len(compiles) >= 1000 else dirty
+    # Balance by total input size (source size correlates with compile
+    # time; jumbo units are huge). Deterministic: every shard restores
+    # the same snapshot and must compute the identical partition.
+    def weight(inputs):
+        # source inputs only: implicit/order-only inputs (toolchain
+        # binaries, PCH) are common to all compiles and would swamp the
+        # balance signal
+        total = 0
+        for inp in inputs:
+            if not inp.endswith((".cc", ".cpp", ".c", ".m", ".mm", ".S", ".rs")):
+                continue
+            try:
+                total += min(os.path.getsize(os.path.join(outdir, inp)), 2000000)
+            except OSError:
+                pass
+        return total
+
+    weighted = sorted(
+        ((weight(inputs), out) for out, _rule, inputs in candidates),
+        key=lambda t: (-t[0], t[1]),
+    )
     shards = [[] for _ in range(nshards)]
-    for key in sorted(groups, key=lambda k: -len(groups[k])):
-        tgt = min(range(nshards), key=lambda i: len(shards[i]))
-        shards[tgt].extend(groups[key])
+    loads = [0] * nshards
+    for w, out in weighted:
+        tgt = min(range(nshards), key=lambda i: (loads[i], len(shards[i])))
+        shards[tgt].append(out)
+        loads[tgt] += w
     mine = sorted(shards[shard])
     # append phony target; build.ninja mtime becomes newer than gn inputs,
     # so ninja will not regen. Merge keeps the base build.ninja.
@@ -196,11 +228,13 @@ def cmd_plan(outdir, shard, nshards, plan_path):
         f.write("\nbuild shard_target: phony " + " ".join(
             ninja_escape(o) for o in mine) + "\n")
     plan = {
-        "remaining_edges_approx": len(dirty_outputs),
+        "remaining_edges_approx": len(dirty),
+        "compile_candidates": len(compiles),
         "shard": shard,
         "nshards": nshards,
         "shard_targets": len(mine),
         "shard_sizes": [len(s) for s in shards],
+        "shard_loads": loads,
     }
     with open(plan_path, "w") as f:
         json.dump(plan, f)
