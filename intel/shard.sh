@@ -1,0 +1,363 @@
+#!/usr/bin/env bash
+# 4-way parallel sharding for the kernel150 Intel relay.
+#
+# Modes (env MODE):
+#   validate    read BASE_TAG snapshot, shards compile, merge writes merged
+#               snapshot to OUT_TAG (a test tag); never touches build-state-150
+#   production  same, but OUT_TAG=build-state-150 and merge triggers the
+#               next shard round; refuses to write while a single-line leg
+#               is in progress (no double-writing state.json)
+#
+# Roles (env ROLE): shard (SHARD_INDEX 0..3) | merge
+# Round identity: ROUND_ID (workflow run id) names shard assets uniquely.
+set -uo pipefail
+
+REPO="${GITHUB_REPOSITORY:?}"
+BASE_TAG="${BASE_TAG:-build-state-150}"
+OUT_TAG="${OUT_TAG:-build-state-150-shardtest}"
+SHARDS_TAG="build-state-150-shards"
+RESULT_TAG="kernel150-result"
+RESULT_FILE="fingerprint-chromium-150.0.7871.186-x86_64.zip"
+MODE="${MODE:-validate}"
+ROLE="${ROLE:?}"
+SHARD_INDEX="${SHARD_INDEX:-0}"
+NSHARDS=4
+ROUND_ID="${ROUND_ID:-manual}"
+START_TS="$(date +%s)"
+DEADLINE_TS=$((START_TS + 150 * 60))
+SNAP_RESERVE=1500   # 25min for packaging/upload (measured snapshot ~15min)
+WORK="$GITHUB_WORKSPACE"
+STATE_DL="$WORK/.state-dl"
+SRC="$WORK/ucm/build/src"
+OUT="$SRC/out/Default"
+
+if ! command -v greadlink >/dev/null 2>&1; then
+  mkdir -p "$WORK/.shim"
+  cat > "$WORK/.shim/greadlink" <<'SHIMEOF'
+#!/bin/sh
+for last; do :; done
+python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$last"
+SHIMEOF
+  chmod +x "$WORK/.shim/greadlink"
+  PATH="$WORK/.shim:$PATH"; export PATH
+fi
+
+log() { echo "[shard $(date +%H:%M:%S)] $*" >&2; }
+now() { date +%s; }
+
+# ------------------------------------------------------------ state I/O
+# Read-only restore of a committed snapshot. Any failure aborts; shards
+# never fall into fresh setup and never write BASE_TAG.
+BASE_LEG=""
+restore_base() {
+  rm -rf "$STATE_DL"; mkdir -p "$STATE_DL"
+  local i err="" ok=0
+  for i in 1 2 3 4 5; do
+    if err="$(gh release view "$BASE_TAG" --repo "$REPO" 2>&1 >/dev/null)"; then ok=1; break; fi
+    log "gh release view $BASE_TAG failed (try $i): $err"; sleep 20
+  done
+  [ "$ok" = 1 ] || { log "ERROR: cannot view $BASE_TAG; aborting"; exit 1; }
+  ok=0
+  for i in 1 2 3 4 5; do
+    rm -f "$STATE_DL/state.json"
+    if gh release download "$BASE_TAG" --repo "$REPO" --dir "$STATE_DL" --pattern "state.json"; then ok=1; break; fi
+    log "state.json download failed (try $i)"; sleep 20
+  done
+  [ "$ok" = 1 ] || { log "ERROR: cannot download state.json; aborting"; exit 1; }
+  BASE_LEG="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["leg"])' "$STATE_DL/state.json")"
+  local names n
+  names="$(python3 -c 'import json,sys; [print(p["name"]) for p in json.load(open(sys.argv[1]))["parts"]]' "$STATE_DL/state.json")"
+  for n in $names; do
+    ok=0
+    for i in 1 2 3 4 5; do
+      rm -f "$STATE_DL/$n"
+      if gh release download "$BASE_TAG" --repo "$REPO" --dir "$STATE_DL" --pattern "$n"; then ok=1; break; fi
+      log "download $n failed (try $i)"; sleep 30
+    done
+    [ "$ok" = 1 ] || { log "ERROR: cannot download part $n; aborting"; exit 1; }
+  done
+  python3 - "$STATE_DL" <<'PYEOF' || { log "ERROR: snapshot hash verify failed; aborting"; exit 1; }
+import json, hashlib, os, sys
+d = sys.argv[1]
+st = json.load(open(os.path.join(d, "state.json")))
+for p in st["parts"]:
+    h = hashlib.sha256()
+    with open(os.path.join(d, p["name"]), "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    assert h.hexdigest() == p["sha256"], p["name"]
+print("snapshot verified, leg", st["leg"])
+PYEOF
+  local joined="$STATE_DL/.joined"; : > "$joined"
+  for n in $names; do cat "$STATE_DL/$n" >> "$joined"; done
+  zstd -d -T0 -c "$joined" | tar -xf - -C ucm || { log "ERROR: extract failed"; exit 1; }
+  rm -f "$joined"
+  log "restored base leg $BASE_LEG from $BASE_TAG"
+}
+
+upload_retry() {
+  local f="$1" tag="$2" extra="${3:-}" i
+  for i in 1 2 3 4 5; do
+    if gh release upload "$tag" --repo "$REPO" $extra "$f"; then return 0; fi
+    log "upload $(basename "$f") failed (attempt $i/5)"; sleep 30
+  done
+  return 1
+}
+
+ensure_release() {
+  gh release view "$1" --repo "$REPO" >/dev/null 2>&1 \
+    || gh release create "$1" --repo "$REPO" --title "$2" --notes "internal; delete after use"
+}
+
+fix_link() {
+  if [ -e "$1" ] && [ ! -e "$2" ]; then
+    mkdir -p "$(dirname "$2")"; rm -f "$2"; ln -s "$1" "$2"
+    log "repaired symlink $2"
+  fi
+}
+
+ensure_toolchain() {
+  local rust="$SRC/third_party/rust-toolchain"
+  local llvm_bin="$SRC/third_party/llvm-build/Release+Asserts/bin"
+  fix_link "$rust/rustc/bin/rustc" "$rust/bin/rustc"
+  fix_link "$rust/cargo/bin/cargo" "$rust/bin/cargo"
+  fix_link "$rust/rustfmt-preview/bin/rustfmt" "$rust/bin/rustfmt"
+  fix_link "$rust/rust-std-x86_64-apple-darwin/lib/rustlib/x86_64-apple-darwin/lib" \
+           "$rust/rustc/lib/rustlib/x86_64-apple-darwin/lib"
+  fix_link "$rust/rustc/lib" "$rust/rustfmt-preview/lib"
+  fix_link "$llvm_bin/llvm-install-name-tool" "$llvm_bin/install_name_tool"
+  [ -x "$rust/bin/cargo" ] && [ -x "$rust/bin/rustc" ] || { log "ERROR: rust toolchain incomplete"; return 1; }
+  if [ ! -x "$rust/bin/bindgen" ]; then
+    log "bindgen missing; building"
+    ( cd "$SRC" && ./tools/rust/build_bindgen.py --skip-test ) || return 1
+  fi
+  [ -x "$rust/bin/bindgen" ] || { log "ERROR: bindgen missing"; return 1; }
+  log "toolchain OK"
+}
+
+remaining_edges() {
+  # ninja dry-run: last [i/n] gives remaining edge count; 0 if clean
+  cd "$SRC"
+  local out
+  out="$(ninja -n -C out/Default chrome chromedriver 2>&1 | tail -5)"
+  cd "$WORK"
+  echo "$out" | grep -o '\[[0-9][0-9]*/[0-9][0-9]*\]' | tail -1 \
+    | sed 's/.*\///;s/\]//' || echo 0
+}
+
+# ------------------------------------------------------------ shard role
+run_shard() {
+  restore_base
+  ensure_toolchain || exit 1
+  python3 intel/shard.py plan "$OUT" "$SHARD_INDEX" "$NSHARDS" "$WORK/plan.json" || exit 1
+  python3 intel/shard.py manifest "$OUT" "$WORK/manifest.json" || exit 1
+  local budget_end=$((DEADLINE_TS - SNAP_RESERVE))
+  log "shard $SHARD_INDEX compiling until $(date -r "$budget_end" +%H:%M:%S 2>/dev/null || echo "$budget_end")"
+  cd "$SRC"
+  ninja -j4 -C out/Default shard_target > "$WORK/shard-ninja-log.txt" 2>&1 &
+  local npid=$! tick=0
+  while kill -0 "$npid" 2>/dev/null; do
+    tick=$((tick + 1))
+    if [ $((tick % 15)) = 0 ]; then
+      log "progress: $(grep -o '\[[0-9][0-9]*/[0-9][0-9]*\]' "$WORK/shard-ninja-log.txt" 2>/dev/null | tail -1)"
+    fi
+    if [ "$(now)" -ge "$budget_end" ]; then
+      log "time budget reached; stopping ninja"
+      kill -INT "$npid" 2>/dev/null || true
+      local i=0
+      while kill -0 "$npid" 2>/dev/null && [ $i -lt 15 ]; do sleep 20; i=$((i + 1)); done
+      kill -TERM "$npid" 2>/dev/null || true; sleep 5
+      kill -KILL "$npid" 2>/dev/null || true
+      break
+    fi
+    sleep 20
+  done
+  wait "$npid" 2>/dev/null
+  local rc=$?
+  cd "$WORK"
+  local prog
+  prog="$(grep -o '\[[0-9][0-9]*/[0-9][0-9]*\]' "$WORK/shard-ninja-log.txt" 2>/dev/null | tail -1 || echo unknown)"
+  log "shard $SHARD_INDEX ninja rc=$rc progress $prog"
+  if [ "$rc" != 0 ] && ! grep -q '\[' "$WORK/shard-ninja-log.txt"; then
+    log "ERROR: ninja failed immediately"; tail -50 "$WORK/shard-ninja-log.txt"; exit 1
+  fi
+  python3 intel/shard.py diff "$OUT" "$WORK/manifest.json" "$WORK/changed.txt" || exit 1
+  local changed_count
+  changed_count="$(wc -l < "$WORK/changed.txt" | tr -d ' ')"
+  # package changed files + ninja log/deps (renamed) into one tarball
+  local pkg="$WORK/shard-pkg"; rm -rf "$pkg"; mkdir -p "$pkg/files"
+  if [ "$changed_count" -gt 0 ]; then
+    ( cd "$OUT" && tar -cf - -T "$WORK/changed.txt" ) | tar -xf - -C "$pkg/files"
+  fi
+  cp "$OUT/.ninja_log" "$pkg/ninja_log" 2>/dev/null || true
+  cp "$OUT/.ninja_deps" "$pkg/ninja_deps" 2>/dev/null || true
+  cp "$WORK/plan.json" "$pkg/plan.json"
+  python3 - "$pkg/shard-result.json" "$SHARD_INDEX" "$BASE_LEG" "$prog" "$changed_count" <<'PYEOF'
+import json, sys
+json.dump({"shard": int(sys.argv[2]), "base_leg": int(sys.argv[3]),
+           "progress": sys.argv[4], "changed_files": int(sys.argv[5])},
+          open(sys.argv[1], "w"))
+PYEOF
+  local asset="shard-${ROUND_ID}-${SHARD_INDEX}.tar.zst"
+  tar --no-xattrs -cf - -C "$pkg" . | zstd -T0 -3 -q > "$WORK/$asset" || exit 1
+  ls -la "$WORK/$asset"
+  ensure_release "$SHARDS_TAG" "shard outputs (internal)" || exit 1
+  upload_retry "$WORK/$asset" "$SHARDS_TAG" "--clobber" || exit 1
+  cp "$pkg/shard-result.json" "$WORK/shard-result.json"
+  log "shard $SHARD_INDEX done: $changed_count changed files uploaded as $asset"
+}
+
+# ------------------------------------------------------------ merge role
+save_snapshot() {
+  # $1 = leg, $2 = progress label; writes to OUT_TAG, state.json last
+  local leg="$1" progress="$2"
+  local parts_dir="$WORK/.parts"; rm -rf "$parts_dir"; mkdir -p "$parts_dir"
+  local prefix="s${START_TS}"
+  tar --no-xattrs --exclude 'build/download_cache' -cf - -C ucm build \
+    | zstd -T0 -3 -q | split -b 1900m -a 3 - "$parts_dir/${prefix}.tar.zst." || return 1
+  python3 - "$parts_dir" "$leg" "$progress" "$prefix" <<'PYEOF'
+import json, hashlib, os, sys
+d, leg, progress, prefix = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+parts = []
+for name in sorted(os.listdir(d)):
+    if name.startswith(prefix + ".tar.zst."):
+        fp = os.path.join(d, name)
+        h = hashlib.sha256()
+        with open(fp, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        parts.append({"name": name, "sha256": h.hexdigest(), "size": os.path.getsize(fp)})
+json.dump({"leg": leg, "progress": progress, "parts": parts},
+          open(os.path.join(d, "state.json"), "w"))
+print("state.json:", len(parts), "parts")
+PYEOF
+  ensure_release "$OUT_TAG" "build state (internal)" || return 1
+  local f
+  for f in "$parts_dir"/${prefix}.tar.zst.*; do
+    upload_retry "$f" "$OUT_TAG" || return 1
+  done
+  upload_retry "$parts_dir/state.json" "$OUT_TAG" "--clobber" || return 1
+  log "snapshot leg $leg uploaded to $OUT_TAG"
+  # delete stale assets not in committed snapshot (OUT_TAG only)
+  python3 - "$parts_dir/state.json" "$REPO" "$OUT_TAG" <<'PYEOF' || true
+import json, subprocess, sys
+keep = {"state.json"} | {p["name"] for p in json.load(open(sys.argv[1]))["parts"]}
+repo, tag = sys.argv[2], sys.argv[3]
+out = subprocess.run(["gh", "api", f"repos/{repo}/releases/tags/{tag}"],
+                     capture_output=True, text=True)
+if out.returncode == 0:
+    for a in json.loads(out.stdout).get("assets", []):
+        if a["name"] not in keep:
+            subprocess.run(["gh", "api", "-X", "DELETE",
+                            f"repos/{repo}/releases/assets/{a['id']}"],
+                           capture_output=True)
+PYEOF
+}
+
+run_package() {
+  log "package phase"
+  cd "$SRC"
+  xattr -cs out/Default/Chromium.app 2>/dev/null || true
+  codesign --force --deep --sign - out/Default/Chromium.app \
+    || log "WARN: ad-hoc signing failed; shipping unsigned"
+  ditto -c -k --keepParent out/Default/Chromium.app "$WORK/$RESULT_FILE"
+  cd "$WORK"
+  python3 - "$RESULT_FILE" <<'PYEOF'
+import hashlib, json, os, sys
+fp = sys.argv[1]
+h = hashlib.sha256()
+with open(fp, "rb") as f:
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+json.dump({"file": os.path.basename(fp), "sha256": h.hexdigest(),
+           "size": os.path.getsize(fp)}, open("result.json", "w"))
+PYEOF
+  gh release delete "$RESULT_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
+  gh release create "$RESULT_TAG" --repo "$REPO" \
+    --title "fingerprint-chromium 150 dual-rule x86_64 (personal build)" \
+    --notes "Self-built Intel macOS kernel. Personal use; delete after download."
+  upload_retry "$RESULT_FILE" "$RESULT_TAG" "--clobber"
+  upload_retry result.json "$RESULT_TAG" "--clobber"
+  log "result published"
+}
+
+run_merge() {
+  restore_base
+  ensure_toolchain || exit 1
+  local before
+  before="$(remaining_edges)"
+  log "remaining edges before merge: $before"
+  local dl="$WORK/.shard-dl"; rm -rf "$dl"; mkdir -p "$dl"
+  local n asset i ok
+  for n in 0 1 2 3; do
+    asset="shard-${ROUND_ID}-${n}.tar.zst"
+    ok=0
+    for i in 1 2 3 4 5; do
+      rm -f "$dl/$asset"
+      if gh release download "$SHARDS_TAG" --repo "$REPO" --dir "$dl" --pattern "$asset"; then ok=1; break; fi
+      log "download $asset failed (try $i)"; sleep 30
+    done
+    [ "$ok" = 1 ] || { log "ERROR: cannot download $asset; aborting merge, base untouched"; exit 1; }
+    mkdir -p "$dl/s$n"
+    zstd -d -T0 -c "$dl/$asset" | tar -xf - -C "$dl/s$n" || { log "ERROR: extract $asset failed"; exit 1; }
+    log "shard $n result: $(cat "$dl/s$n/shard-result.json")"
+  done
+  # overlay changed files (same-name products from overlapping deps should
+  # be identical; last writer wins)
+  for n in 0 1 2 3; do
+    if [ -d "$dl/s$n/files" ]; then
+      ( cd "$dl/s$n/files" && tar -cf - . ) | tar -xf - -C "$OUT"
+    fi
+  done
+  python3 intel/shard.py merge-log "$OUT/.ninja_log" \
+    "$dl/s0/ninja_log" "$dl/s1/ninja_log" "$dl/s2/ninja_log" "$dl/s3/ninja_log" || exit 1
+  python3 intel/shard.py merge-deps "$OUT/.ninja_deps" \
+    "$dl/s0/ninja_deps" "$dl/s1/ninja_deps" "$dl/s2/ninja_deps" "$dl/s3/ninja_deps" || exit 1
+  local after
+  after="$(remaining_edges)"
+  log "remaining edges after merge: $after (before: $before)"
+  python3 - "$WORK/merge-result.json" "$MODE" "$BASE_LEG" "$before" "$after" <<'PYEOF'
+import json, sys
+json.dump({"mode": sys.argv[2], "base_leg": int(sys.argv[3]),
+           "remaining_before": int(sys.argv[4]), "remaining_after": int(sys.argv[5]),
+           "reduction": int(sys.argv[4]) - int(sys.argv[5])},
+          open(sys.argv[1], "w"))
+PYEOF
+  cat "$WORK/merge-result.json"
+  # gate: merge must clearly reduce remaining work, else discard everything
+  if [ "$after" -ge "$before" ] || [ $((before - after)) -lt 400 ]; then
+    log "ERROR: merge gate FAILED (reduction $((before - after))); discarding, base snapshot untouched"
+    exit 1
+  fi
+  log "merge gate passed: reduced remaining by $((before - after)) edges"
+  if [ "$after" = 0 ]; then
+    run_package
+    log "BUILD COMPLETE via shards"
+    return 0
+  fi
+  if [ "$MODE" = "production" ]; then
+    # never double-write state.json with a running single-line leg
+    local running
+    running="$(gh api "repos/$REPO/actions/workflows/kernel150-intel.yml/runs?status=in_progress&per_page=5" \
+      --jq '.total_count' 2>/dev/null || echo unknown)"
+    if [ "$running" != "0" ]; then
+      log "ERROR: single-line leg in progress ($running); refusing to write $OUT_TAG"
+      exit 1
+    fi
+  fi
+  save_snapshot $((BASE_LEG + 1)) "shard-merge remaining $after" || { log "snapshot FAILED"; exit 1; }
+  if [ "$MODE" = "production" ]; then
+    log "triggering next shard round"
+    gh workflow run kernel150-shard.yml --repo "$REPO" --ref kernel150-shard \
+      -f mode=production -f base_tag="$BASE_TAG" -f out_tag="$OUT_TAG"
+  fi
+  log "merge done"
+}
+
+log "role=$ROLE mode=$MODE base=$BASE_TAG out=$OUT_TAG round=$ROUND_ID"
+df -h / | tail -1
+case "$ROLE" in
+  shard) run_shard ;;
+  merge) run_merge ;;
+  *) log "ERROR: unknown ROLE $ROLE"; exit 1 ;;
+esac
