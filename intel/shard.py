@@ -19,6 +19,31 @@ import sys
 
 
 # ---------------------------------------------------------------- plan
+def ninja_tokens(s):
+    """Split a build-statement fragment on unescaped spaces, unescape."""
+    toks, cur, i = [], "", 0
+    while i < len(s):
+        c = s[i]
+        if c == "$" and i + 1 < len(s) and s[i + 1] in " :$":
+            cur += s[i + 1]
+            i += 2
+        elif c == " ":
+            if cur:
+                toks.append(cur)
+                cur = ""
+            i += 1
+        else:
+            cur += c
+            i += 1
+    if cur:
+        toks.append(cur)
+    return toks
+
+
+def ninja_escape(path):
+    return path.replace("$", "$$").replace(" ", "$ ").replace(":", "$:")
+
+
 def parse_build_ninja(outdir):
     """Return list of edges: (outputs, rule, inputs) with paths as written."""
     edges = []
@@ -53,19 +78,16 @@ def parse_build_ninja(outdir):
                     continue
                 outs_part = body[:idx]
                 rest = body[idx + 2:]
-                # implicit outputs after ' | '
-                outs = outs_part.split(" | ")[0].split()
-                parts = rest.split()
+                # implicit outputs after ' | '; paths may contain escaped
+                # spaces/colons ($ , $:) -- tokenize respecting escapes.
+                # (Run #1 failure: plain split() glued multi-output edges
+                # with $-escaped spaces into one bogus target name.)
+                outs = ninja_tokens(outs_part.split(" | ")[0])
+                parts = ninja_tokens(rest)
                 if not parts:
                     continue
                 rule = parts[0]
-                inputs = []
-                for tok in parts[1:]:
-                    if tok in ("|", "||"):
-                        continue
-                    inputs.append(tok)
-                outs = [o.replace("$ ", " ") for o in outs]
-                inputs = [i.replace("$ ", " ") for i in inputs]
+                inputs = [tok for tok in parts[1:] if tok not in ("|", "||")]
                 if outs:
                     edges.append((outs, rule, inputs))
 
@@ -160,16 +182,19 @@ def shard_key(output):
 def cmd_plan(outdir, shard, nshards, plan_path):
     edges = parse_build_ninja(outdir)
     dirty_outputs = compute_dirty(outdir, edges)
-    shards = [[] for _ in range(nshards)]
+    groups = {}
     for out in dirty_outputs:
-        h = int(hashlib.md5(shard_key(out).encode()).hexdigest(), 16)
-        shards[h % nshards].append(out)
+        groups.setdefault(shard_key(out), []).append(out)
+    shards = [[] for _ in range(nshards)]
+    for key in sorted(groups, key=lambda k: -len(groups[k])):
+        tgt = min(range(nshards), key=lambda i: len(shards[i]))
+        shards[tgt].extend(groups[key])
     mine = sorted(shards[shard])
     # append phony target; build.ninja mtime becomes newer than gn inputs,
     # so ninja will not regen. Merge keeps the base build.ninja.
     with open(os.path.join(outdir, "build.ninja"), "a") as f:
         f.write("\nbuild shard_target: phony " + " ".join(
-            o.replace(" ", "$ ") for o in mine) + "\n")
+            ninja_escape(o) for o in mine) + "\n")
     plan = {
         "remaining_edges_approx": len(dirty_outputs),
         "shard": shard,
