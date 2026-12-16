@@ -138,9 +138,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ROLE: shard
           SHARD_INDEX: ${{ matrix.shard }}
-          MODE: ${{ inputs.mode || 'validate' }}
+          MODE: ${{ inputs.mode || 'production' }}
           BASE_TAG: ${{ inputs.base_tag || 'build-state-150' }}
-          OUT_TAG: ${{ inputs.out_tag || 'build-state-150-shardtest' }}
+          OUT_TAG: ${{ inputs.out_tag || 'build-state-150' }}
           ROUND_ID: ${{ github.run_id }}
         run: |
           set -o pipefail
@@ -259,9 +259,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ROLE: merge
-          MODE: ${{ inputs.mode || 'validate' }}
+          MODE: ${{ inputs.mode || 'production' }}
           BASE_TAG: ${{ inputs.base_tag || 'build-state-150' }}
-          OUT_TAG: ${{ inputs.out_tag || 'build-state-150-shardtest' }}
+          OUT_TAG: ${{ inputs.out_tag || 'build-state-150' }}
           ROUND_ID: ${{ github.run_id }}
         run: |
           set -o pipefail
