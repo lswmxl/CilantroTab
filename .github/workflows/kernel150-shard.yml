@@ -161,6 +161,8 @@ jobs:
 
   merge:
     needs: shard
+    # run even if a shard runner died; shard.sh merges whatever arrived
+    if: ${{ !cancelled() }}
     runs-on: macos-26-intel
     timeout-minutes: 240
     steps:

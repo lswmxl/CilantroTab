@@ -296,7 +296,11 @@ run_merge() {
   before="$(remaining_edges)"
   log "remaining edges before merge: $before"
   local dl="$WORK/.shard-dl"; rm -rf "$dl"; mkdir -p "$dl"
-  local n asset i ok
+  # A shard runner can die mid-compile (run #3 shard 1: "hosted runner
+  # lost communication"); its slice simply stays dirty for the next round.
+  # Merge whatever shards arrived (>=2) instead of wasting the whole round;
+  # the reduction gate below still decides whether the result is kept.
+  local n asset i ok present=""
   for n in 0 1 2 3; do
     asset="shard-${ROUND_ID}-${n}.tar.zst"
     ok=0
@@ -305,30 +309,52 @@ run_merge() {
       if gh release download "$SHARDS_TAG" --repo "$REPO" --dir "$dl" --pattern "$asset"; then ok=1; break; fi
       log "download $asset failed (try $i)"; sleep 30
     done
-    [ "$ok" = 1 ] || { log "ERROR: cannot download $asset; aborting merge, base untouched"; exit 1; }
+    if [ "$ok" != 1 ]; then
+      log "WARN: shard $n tarball missing (runner died?); merging without it"
+      echo "::warning::shard $n missing; merging remaining shards"
+      continue
+    fi
     mkdir -p "$dl/s$n"
-    zstd -d -T0 -c "$dl/$asset" | tar -xf - -C "$dl/s$n" || { log "ERROR: extract $asset failed"; exit 1; }
-    log "shard $n result: $(cat "$dl/s$n/shard-result.json")"
+    if ! zstd -d -T0 -c "$dl/$asset" | tar -xf - -C "$dl/s$n"; then
+      log "WARN: extract $asset failed; merging without shard $n"
+      echo "::warning::shard $n extract failed; merging remaining shards"
+      continue
+    fi
+    present="$present $n"
+    log "shard $n result: $(cat "$dl/s$n/shard-result.json" 2>/dev/null || echo unknown)"
   done
+  local present_count
+  present_count="$(echo $present | wc -w | tr -d ' ')"
+  log "shards present:$present ($present_count/4)"
+  if [ "$present_count" -lt 2 ]; then
+    log "ERROR: only $present_count shard(s) present; aborting merge, base untouched"
+    exit 1
+  fi
   # overlay changed files (same-name products from overlapping deps should
   # be identical; last writer wins)
-  for n in 0 1 2 3; do
+  for n in $present; do
     if [ -d "$dl/s$n/files" ]; then
       ( cd "$dl/s$n/files" && tar -cf - . ) | tar -xf - -C "$OUT"
     fi
   done
-  python3 intel/shard.py merge-log "$OUT/.ninja_log" \
-    "$dl/s0/ninja_log" "$dl/s1/ninja_log" "$dl/s2/ninja_log" "$dl/s3/ninja_log" || exit 1
-  python3 intel/shard.py merge-deps "$OUT/.ninja_deps" \
-    "$dl/s0/ninja_deps" "$dl/s1/ninja_deps" "$dl/s2/ninja_deps" "$dl/s3/ninja_deps" || exit 1
+  local log_args="" deps_args=""
+  for n in $present; do
+    log_args="$log_args $dl/s$n/ninja_log"
+    deps_args="$deps_args $dl/s$n/ninja_deps"
+  done
+  # shellcheck disable=SC2086
+  python3 intel/shard.py merge-log "$OUT/.ninja_log" $log_args || exit 1
+  # shellcheck disable=SC2086
+  python3 intel/shard.py merge-deps "$OUT/.ninja_deps" $deps_args || exit 1
   local after
   after="$(remaining_edges)"
   log "remaining edges after merge: $after (before: $before)"
-  python3 - "$WORK/merge-result.json" "$MODE" "$BASE_LEG" "$before" "$after" <<'PYEOF'
+  python3 - "$WORK/merge-result.json" "$MODE" "$BASE_LEG" "$before" "$after" "$present" <<'PYEOF'
 import json, sys
 json.dump({"mode": sys.argv[2], "base_leg": int(sys.argv[3]),
            "remaining_before": int(sys.argv[4]), "remaining_after": int(sys.argv[5]),
-           "reduction": int(sys.argv[4]) - int(sys.argv[5])},
+           "reduction": int(sys.argv[4]) - int(sys.argv[5]),
+           "shards_present": [int(x) for x in sys.argv[6].split()]},
           open(sys.argv[1], "w"))
 PYEOF
   cat "$WORK/merge-result.json"
