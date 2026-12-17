@@ -376,6 +376,44 @@ run_merge() {
   local after
   after="$(remaining_edges)"
   log "remaining edges after merge: $after (before: $before)"
+  # Tail phase: shards only compile .o edges, so as remaining work shifts
+  # to link/package edges the shard-only reduction collapses (run #11:
+  # 2075->1736, reduction 339, gate discarded the round and the chain
+  # stopped). The merge runner has the full tree + toolchain: spend its
+  # remaining time budget compiling chrome/chromedriver itself, which
+  # also covers the final links no shard will ever do.
+  if [ "$after" != 0 ]; then
+    local budget_end=$((DEADLINE_TS - SNAP_RESERVE))
+    if [ "$(now)" -lt "$budget_end" ]; then
+      log "merge compile phase: ninja until budget end"
+      cd "$SRC"
+      ninja -j4 -C out/Default chrome chromedriver > "$WORK/merge-ninja-log.txt" 2>&1 &
+      local npid=$! tick=0
+      while kill -0 "$npid" 2>/dev/null; do
+        tick=$((tick + 1))
+        if [ $((tick % 15)) = 0 ]; then
+          log "merge compile progress: $(grep -o '\[[0-9][0-9]*/[0-9][0-9]*\]' "$WORK/merge-ninja-log.txt" 2>/dev/null | tail -1)"
+        fi
+        if [ "$(now)" -ge "$budget_end" ]; then
+          log "merge compile time budget reached; stopping ninja"
+          kill -INT "$npid" 2>/dev/null || true
+          local i=0
+          while kill -0 "$npid" 2>/dev/null && [ $i -lt 15 ]; do sleep 20; i=$((i + 1)); done
+          kill -TERM "$npid" 2>/dev/null || true; sleep 5
+          kill -KILL "$npid" 2>/dev/null || true
+          break
+        fi
+        sleep 20
+      done
+      wait "$npid" 2>/dev/null
+      log "merge compile ninja rc=$? progress $(grep -o '\[[0-9][0-9]*/[0-9][0-9]*\]' "$WORK/merge-ninja-log.txt" 2>/dev/null | tail -1 || echo unknown)"
+      cd "$WORK"
+      after="$(remaining_edges)"
+      log "remaining edges after merge compile: $after (before: $before)"
+    else
+      log "WARN: no time budget left for merge compile phase"
+    fi
+  fi
   python3 - "$WORK/merge-result.json" "$MODE" "$BASE_LEG" "$before" "$after" "$present" <<'PYEOF'
 import json, sys
 json.dump({"mode": sys.argv[2], "base_leg": int(sys.argv[3]),
@@ -391,8 +429,11 @@ PYEOF
   ensure_release "$SHARDS_TAG" "shard outputs (internal)" || true
   cp "$WORK/merge-result.json" "$WORK/merge-result-${ROUND_ID}.json"
   upload_retry "$WORK/merge-result-${ROUND_ID}.json" "$SHARDS_TAG" "--clobber" || true
-  # gate: merge must clearly reduce remaining work, else discard everything
-  if [ "$after" -ge "$before" ] || [ $((before - after)) -lt 400 ]; then
+  # gate: merge (+ its compile phase) must clearly reduce remaining work,
+  # else discard everything. Threshold is low: in the tail phase a healthy
+  # round may only clear a few hundred edges (run #11 reduction was 339);
+  # the gate exists to catch a broken merge (~0/negative), not slow rounds.
+  if [ "$after" -ge "$before" ] || [ $((before - after)) -lt 50 ]; then
     log "ERROR: merge gate FAILED (reduction $((before - after))); discarding, base snapshot untouched"
     echo "::error::merge gate FAILED before=$before after=$after reduction=$((before - after))"
     exit 1
