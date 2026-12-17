@@ -197,7 +197,7 @@ def cmd_plan(outdir, shard, nshards, plan_path):
     mine = sorted(shards[shard])
     # Appending makes build.ninja newer than its gn inputs, so ninja will
     # not try to regenerate it. The merge job keeps the base build.ninja.
-    with open(os.path.join(outdir, "build.ninja"), "a") as f:
+    with open(os.path.join(outdir, "build.ninja"), "a", newline="\n") as f:
         f.write("\nbuild shard_target: phony " +
                 " ".join(escape_path(o) for o in mine) + "\n")
     plan = {
@@ -247,7 +247,8 @@ def cmd_diff(outdir, manifest_path, list_path):
     after = walk_files(outdir)
     changed = sorted(rel for rel, meta in after.items()
                      if before.get(rel) != meta)
-    with open(list_path, "w") as f:
+    # newline="\n": tar -T would otherwise see a trailing \r per name
+    with open(list_path, "w", newline="\n") as f:
         for rel in changed:
             f.write(rel + "\n")
     print("diff: %d changed/new files" % len(changed))
@@ -268,7 +269,7 @@ def cmd_merge_log(base, others):
                 if ln not in seen:
                     seen.add(ln)
                     lines.append(ln)
-    with open(base, "w") as f:
+    with open(base, "w", newline="\n") as f:
         f.write(header or "# ninja log v5\n")
         f.writelines(lines)
     print("merged ninja_log: %d entries" % len(lines))

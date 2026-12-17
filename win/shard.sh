@@ -54,7 +54,7 @@ snapshot_status() {
   for i in 1 2 3 4 5; do
     if err="$(gh api "repos/$REPO/releases/tags/$STATE_TAG" 2>&1 >/dev/null)"; then
       if gh api "repos/$REPO/releases/tags/$STATE_TAG" \
-           --jq '.assets[].name' 2>/dev/null | grep -qx 'state.json'; then
+           --jq '.assets[].name' 2>/dev/null | tr -d '\r' | grep -qx 'state.json'; then
         return 0
       fi
       return 1
@@ -76,9 +76,11 @@ restore_base() {
     log "state.json download failed (try $i)"; sleep 20
   done
   [ "$ok" = 1 ] || { log "ERROR: cannot download state.json; aborting"; exit 1; }
-  BASE_LEG="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["leg"])' "$STATE_DL/state.json")" \
+  # Native python.exe prints CRLF; strip \r or bash arithmetic and
+  # gh --pattern matching break on the captured values (run #7 died here).
+  BASE_LEG="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["leg"])' "$STATE_DL/state.json" | tr -d '\r')" \
     || { log "ERROR: state.json unreadable; aborting"; exit 1; }
-  names="$(python -c 'import json,sys; [print(p["name"]) for p in json.load(open(sys.argv[1]))["parts"]]' "$STATE_DL/state.json")"
+  names="$(python -c 'import json,sys; [print(p["name"]) for p in json.load(open(sys.argv[1]))["parts"]]' "$STATE_DL/state.json" | tr -d '\r')"
   for n in $names; do
     ok=0
     for i in 1 2 3 4 5; do
@@ -236,7 +238,7 @@ trigger_next_round() {
 
 remaining_edges() {
   python win/run_ninja.py --src "$SRC" --remaining chrome chromedriver \
-    | tail -1
+    | tail -1 | tr -d '\r'
 }
 
 compile_until() {
@@ -312,7 +314,7 @@ run_shard() {
   python win/shard.py diff "$OUT" "$WORK/manifest.json" "$WORK/changed.txt" \
     || exit 1
   local changed_count
-  changed_count="$(wc -l < "$WORK/changed.txt" | tr -d ' ')"
+  changed_count="$(wc -l < "$WORK/changed.txt" | tr -d ' \r')"
   local pkg="$WORK/shard-pkg"; rm -rf "$pkg"; mkdir -p "$pkg/files"
   if [ "$changed_count" -gt 0 ]; then
     ( cd "$OUT" && tar -cf - -T "$WORK/changed.txt" ) \
@@ -400,7 +402,7 @@ run_merge() {
     log "shard $n result: $(cat "$dl/s$n/shard-result.json" 2>/dev/null || echo unknown)"
   done
   local present_count
-  present_count="$(echo $present | wc -w | tr -d ' ')"
+  present_count="$(echo $present | wc -w | tr -d ' \r')"
   log "shards present:$present ($present_count/4)"
   if [ "$present_count" -lt 2 ]; then
     log "ERROR: only $present_count shard(s) present; aborting merge, base untouched"
