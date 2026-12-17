@@ -126,7 +126,7 @@ jobs:
           ROUND_ID: ${{ github.run_id }}
         run: |
           set -o pipefail
-          bash win/shard.sh 2>&1 | tee setup-log.txt
+          bash win/run_role.sh setup-log.txt
 
       - name: Upload setup log
         if: always()
@@ -171,7 +171,7 @@ jobs:
           ROUND_ID: ${{ github.run_id }}
         run: |
           set -o pipefail
-          bash win/shard.sh 2>&1 | tee shard-log.txt
+          bash win/run_role.sh shard-log.txt
 
       - name: Upload shard log
         if: always()
@@ -214,7 +214,7 @@ jobs:
           ROUND_ID: ${{ github.run_id }}
         run: |
           set -o pipefail
-          bash win/shard.sh 2>&1 | tee merge-log.txt
+          bash win/run_role.sh merge-log.txt
 
       - name: Upload merge log
         if: always()
