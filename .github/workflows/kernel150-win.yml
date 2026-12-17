@@ -1,0 +1,229 @@
+name: kernel150-win
+
+# 4-way sharded checkpointed relay for the Windows patched-150 dual-rule
+# kernel (ungoogled-chromium-windows 150.0.7871.186-1.1 wrapper with
+# kernel150/core swapped in). Flow:
+#   decide  checks for a committed snapshot in build-state-150-win
+#   setup   (no snapshot, or mode=setup) fresh tree + short compile +
+#           snapshot leg 1, then triggers a production round
+#   shard   x4: restore snapshot, compile a disjoint .obj slice, upload
+#           changed files to build-state-150-shards-win
+#   merge   overlay shards, merge .ninja_log/.ninja_deps, self-compile,
+#           gate on remaining-edge reduction >= 50, snapshot leg+1
+#           (state.json last) and trigger the next round; remaining=0
+#           publishes kernel150-result-win.
+# Push defaults to production; with no snapshot yet, production falls
+# into the setup job. See win/shard.sh.
+
+on:
+  push:
+    branches: [kernel150-win]
+    paths:
+      - 'win/**'
+      - '.github/workflows/kernel150-win.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "setup (fresh tree) or production (shard round)"
+        type: string
+        default: production
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: kernel150-win
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run_setup: ${{ steps.check.outputs.run_setup }}
+      run_shards: ${{ steps.check.outputs.run_shards }}
+    steps:
+      - name: Check committed snapshot
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE_IN: ${{ inputs.mode }}
+        run: |
+          set -uo pipefail
+          mode="${MODE_IN:-production}"
+          has_snapshot=""
+          for i in 1 2 3 4 5; do
+            if err="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/build-state-150-win" 2>&1 >/dev/null)"; then
+              if gh api "repos/$GITHUB_REPOSITORY/releases/tags/build-state-150-win" \
+                   --jq '.assets[].name' | grep -qx 'state.json'; then
+                has_snapshot=true
+              else
+                has_snapshot=false
+              fi
+              break
+            fi
+            case "$err" in
+              *404*|*"Not Found"*) has_snapshot=false; break ;;
+            esac
+            echo "snapshot check failed (try $i): $err"
+            sleep 20
+          done
+          if [ -z "$has_snapshot" ]; then
+            echo "::error::cannot confirm snapshot state after retries; aborting rather than guessing fresh"
+            exit 1
+          fi
+          echo "mode=$mode has_snapshot=$has_snapshot"
+          if [ "$mode" = "setup" ] || [ "$has_snapshot" = "false" ]; then
+            echo "run_setup=true" >> "$GITHUB_OUTPUT"
+            echo "run_shards=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_setup=false" >> "$GITHUB_OUTPUT"
+            echo "run_shards=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  setup:
+    needs: decide
+    if: ${{ needs.decide.outputs.run_setup == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prerequisites and environment log
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./win/prereqs.ps1
+
+      - name: Free disk space (best effort)
+        timeout-minutes: 10
+        continue-on-error: true
+        shell: pwsh
+        run: ./win/prereqs.ps1 -CleanupOnly
+
+      - name: Fetch windows wrapper and swap in patched core
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3 4 5; do
+            git clone --depth 1 --branch 150.0.7871.186-1.1 \
+              https://github.com/ungoogled-software/ungoogled-chromium-windows.git ucw && break
+            echo "WARN: clone wrapper failed (attempt $attempt); retrying"
+            rm -rf ucw; sleep 30
+          done
+          test -d ucw
+          rm -rf ucw/ungoogled-chromium
+          cp -r kernel150/core ucw/ungoogled-chromium
+          cat ucw/ungoogled-chromium/chromium_version.txt
+          grep -A4 'kChromiumVersions' ucw/ungoogled-chromium/patches/extra/fingerprint/002-user-agent-fingerprint.patch | head -6
+
+      - name: Setup, short compile, snapshot leg 1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: setup
+          ROUND_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          bash win/shard.sh 2>&1 | tee setup-log.txt
+
+      - name: Upload setup log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel150-win-setup-log
+          path: |
+            setup-log.txt
+            setup-ninja-log.txt
+          retention-days: 3
+          if-no-files-found: ignore
+
+  shard:
+    needs: decide
+    if: ${{ needs.decide.outputs.run_shards == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prerequisites and environment log
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./win/prereqs.ps1
+
+      - name: Free disk space (best effort)
+        timeout-minutes: 10
+        continue-on-error: true
+        shell: pwsh
+        run: ./win/prereqs.ps1 -CleanupOnly
+
+      - name: Shard compile
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: shard
+          SHARD_INDEX: ${{ matrix.shard }}
+          ROUND_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          bash win/shard.sh 2>&1 | tee shard-log.txt
+
+      - name: Upload shard log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel150-win-shard-log-${{ matrix.shard }}
+          path: |
+            shard-log.txt
+            shard-ninja-log.txt
+            plan.json
+            shard-result.json
+          retention-days: 3
+          if-no-files-found: ignore
+
+  merge:
+    needs: [decide, shard]
+    # run even if a shard runner died; shard.sh merges whatever arrived
+    if: ${{ !cancelled() && needs.decide.outputs.run_shards == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prerequisites and environment log
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./win/prereqs.ps1
+
+      - name: Free disk space (best effort)
+        timeout-minutes: 10
+        continue-on-error: true
+        shell: pwsh
+        run: ./win/prereqs.ps1 -CleanupOnly
+
+      - name: Shard merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: merge
+          ROUND_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          bash win/shard.sh 2>&1 | tee merge-log.txt
+
+      - name: Upload merge log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel150-win-merge-log
+          path: |
+            merge-log.txt
+            merge-ninja-log.txt
+            merge-result.json
+          retention-days: 3
+          if-no-files-found: ignore
