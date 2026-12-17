@@ -69,7 +69,7 @@ def run(src, targets, jobs, log_path, deadline_ts):
             if now - last_report >= 300:
                 last_report = now
                 print("ninja still running, %.0f min to deadline" %
-                      max(0, deadline_ts - now) / 60, flush=True)
+                      (max(0, deadline_ts - now) / 60), flush=True)
             if now >= deadline_ts:
                 print("deadline reached; interrupting ninja", flush=True)
                 import ctypes
