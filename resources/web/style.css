@@ -612,4 +612,6 @@ label select:disabled, label input:disabled, .fld select:disabled, .fld input:di
    页面框架不再自带圆角（否则四角露黑） */
 body.mac::before { border-radius: 0; box-shadow: none; }
 body.mac .tb-btns { display: none; }
-body.mac #titlebar { padding-left: 84px; }
+/* Overlay 下网页标题栏顶到窗口上沿：收高到 34px，品牌行中心与
+   左上红绿灯（中心约 17px）垂直对齐，去掉下方空带感 */
+body.mac #titlebar { padding-left: 84px; flex: 0 0 34px; }

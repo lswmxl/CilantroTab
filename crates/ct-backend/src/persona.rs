@@ -126,6 +126,7 @@ pub fn measure_tap(tap: &Map<String, Value>, base_url: &str) -> Result<Value, St
         format!("--remote-debugging-port={}", port),
         "--remote-allow-origins=*".into(),
     ];
+    args.extend(crate::store::brand_version_args(tap));
     if tap.get("gpu_accel").and_then(|v| v.as_str()) != Some("on") {
         args.push("--disable-gpu".into());
         args.push("--enable-unsafe-swiftshader".into());

@@ -74,7 +74,7 @@ jobs:
           gh release upload intel-app-personal \
             CilantroTab-v1.1.2-macos-intel-personal.zip --clobber
           gh release edit intel-app-personal \
-            --notes "Intel Mac 个人版（150 双规则内核验收版）：程序 + 自编 patched 150 x86_64 内核（fingerprint-chromium-150.0.7871.186-x86_64.zip）。老环境自动带 --fingerprint-gpu-rule=148 保持原身份，新建环境走 150 规则，导入环境按 148。验收三条：148 档信号对目录、150 档对 150 扫描、canvas 读回不崩。自用，不分发。"
+            --notes "Intel Mac 个人版（150 双规则内核验收版）：程序 + 自编 patched 150 x86_64 内核（fingerprint-chromium-150.0.7871.186-x86_64.zip）。老环境自动带 --fingerprint-gpu-rule=148 保持原身份，新建环境走 150 规则，导入环境按 148。验收三条：148 档信号对目录、150 档对 150 扫描、canvas 读回不崩。本包修复新建环境 UA 报 Chrome 148（现报 150，老环境仍 148）与 Mac 标题栏对齐。自用，不分发。"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

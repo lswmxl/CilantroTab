@@ -101,7 +101,11 @@ pub fn build_args(
             py_str(&g("platform_version"))
         ));
     }
-    if truthy(&g("brand")) {
+    let bv_args = store::brand_version_args(tap);
+    if !bv_args.is_empty() {
+        // 150 环境：brand + brand-version 一起给，UA 报 Chrome 150
+        args.extend(bv_args);
+    } else if truthy(&g("brand")) {
         args.push(format!("--fingerprint-brand={}", py_str(&g("brand"))));
     }
     let dpr_v = g("dpr");

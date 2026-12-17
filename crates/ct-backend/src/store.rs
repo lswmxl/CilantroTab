@@ -74,6 +74,26 @@ pub fn gpu_rule(tap: &Map<String, Value>) -> i64 {
     }
 }
 
+/// 150 规则环境的 UA 版本参数：内核补丁的 UA 版本表写死 148，
+/// 150 环境须显式带 --fingerprint-brand-version 才报 Chrome 150；
+/// 148 环境不带，继续报 148 保身份。仅 Chrome（或未设 brand 的默认情形）；
+/// Edge/Opera/Vivaldi 不带（Edge 版本表仍 148，另行处理）。
+/// 内核只在同时带 --fingerprint-brand=chrome 时认 brand-version，故两参数一起给。
+pub fn brand_version_args(tap: &Map<String, Value>) -> Vec<String> {
+    if gpu_rule(tap) != 150 {
+        return Vec::new();
+    }
+    let brand = tap.get("brand").and_then(|v| v.as_str()).unwrap_or("");
+    if brand.is_empty() || brand.eq_ignore_ascii_case("chrome") {
+        vec![
+            "--fingerprint-brand=Chrome".to_string(),
+            "--fingerprint-brand-version=150.0.7871.186".to_string(),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Python `int(v or 0)`，失败回 0。
 fn int_field(v: &Value) -> i64 {
     if truthy(v) {
@@ -650,5 +670,27 @@ mod tests {
         let updated = update_tap(&id, &edit).unwrap();
         assert_eq!(updated.get("gpu_rule"), Some(&json!(148)));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn brand_version_args_follow_gpu_rule() {
+        // 存量/148 环境不带，UA 继续报 148
+        assert!(brand_version_args(&Map::new()).is_empty());
+        let mut m = Map::new();
+        m.insert("gpu_rule".into(), json!(148));
+        m.insert("brand".into(), json!("Chrome"));
+        assert!(brand_version_args(&m).is_empty());
+        // 150 + Chrome 带 150 版本；未设 brand 同样带
+        m.insert("gpu_rule".into(), json!(150));
+        let args = brand_version_args(&m);
+        assert!(args.iter().any(|a| a == "--fingerprint-brand=Chrome"));
+        assert!(args
+            .iter()
+            .any(|a| a == "--fingerprint-brand-version=150.0.7871.186"));
+        m.remove("brand");
+        assert_eq!(brand_version_args(&m).len(), 2);
+        // 150 + Edge 不带
+        m.insert("brand".into(), json!("Edge"));
+        assert!(brand_version_args(&m).is_empty());
     }
 }
