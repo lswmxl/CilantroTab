@@ -120,6 +120,7 @@ pub fn measure_tap(tap: &Map<String, Value>, base_url: &str) -> Result<Value, St
         format!("--user-data-dir={}", tmp.to_string_lossy()),
         format!("--fingerprint={}", seed),
         format!("--fingerprint-platform={}", platform),
+        format!("--fingerprint-gpu-rule={}", crate::store::gpu_rule(tap)),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         format!("--remote-debugging-port={}", port),

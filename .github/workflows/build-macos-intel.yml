@@ -1,6 +1,6 @@
 name: build-macos-intel
 
-# 个人版：Intel Mac (x86_64) 程序构建，预置自编 148 内核清单。
+# 个人版：Intel Mac (x86_64) 程序构建，预置自编 150 双规则内核清单（验收版）。
 # 只在小号 fork 的 intel-app 分支跑，产物发 fork 的 intel-app-personal
 # Release，不进公开仓。
 
@@ -42,11 +42,12 @@ jobs:
           APP=$(ls -d target/release/bundle/macos/*.app)
           echo "app: $APP"
           file "$APP/Contents/MacOS/"*
+          file "$APP/Contents/MacOS/"* | grep -q "x86_64" || { echo "exe not x86_64"; exit 1; }
           for f in kernel.json persona_catalog.json web/index.html; do
             test -e "$APP/Contents/Resources/$f" || { echo "MISSING $f"; find "$APP" -maxdepth 4 | head -50; exit 1; }
             echo "ok $f"
           done
-          grep -o 'fingerprint-chromium-148[^"]*\.zip' "$APP/Contents/Resources/kernel.json"
+          grep -o 'fingerprint-chromium-150[^"]*\.zip' "$APP/Contents/Resources/kernel.json"
 
       - name: Package personal edition
         env:
@@ -56,9 +57,9 @@ jobs:
           mkdir -p dist/CilantroTab-intel-personal
           APP=$(ls -d target/release/bundle/macos/*.app)
           ditto "$APP" "dist/CilantroTab-intel-personal/CilantroTab.app"
-          # 内核 zip 一并打包：可手动导入，也可由程序按清单从 kernel-result 下载
-          gh release download kernel-result \
-            --pattern 'fingerprint-chromium-148.0.7778.215-x86_64.zip' \
+          # 内核 zip 一并打包：可手动导入，也可由程序按清单从 kernel150-result 下载
+          gh release download kernel150-result \
+            --pattern 'fingerprint-chromium-150.0.7871.186-x86_64.zip' \
             --dir dist/CilantroTab-intel-personal
           ls -la dist/CilantroTab-intel-personal
           ditto -c -k --keepParent dist/CilantroTab-intel-personal \
@@ -67,9 +68,11 @@ jobs:
           gh release view intel-app-personal >/dev/null 2>&1 || \
             gh release create intel-app-personal \
               --title "CilantroTab Intel 个人版" \
-              --notes "Intel Mac 个人版：程序 + 自编 148 x86_64 内核。自用，不分发。"
+              --notes "Intel Mac 个人版（150 双规则内核验收版）：程序 + 自编 patched 150 x86_64 内核。自用，不分发。"
           gh release upload intel-app-personal \
             CilantroTab-v1.1.2-macos-intel-personal.zip --clobber
+          gh release edit intel-app-personal \
+            --notes "Intel Mac 个人版（150 双规则内核验收版）：程序 + 自编 patched 150 x86_64 内核（fingerprint-chromium-150.0.7871.186-x86_64.zip）。老环境自动带 --fingerprint-gpu-rule=148 保持原身份，新建环境走 150 规则，导入环境按 148。验收三条：148 档信号对目录、150 档对 150 扫描、canvas 读回不崩。自用，不分发。"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

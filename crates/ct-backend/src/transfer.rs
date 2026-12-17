@@ -355,11 +355,15 @@ pub fn import_package(pkg_path: &std::path::Path) -> Result<Vec<Value>, TErr> {
         .cloned()
         .unwrap_or_default();
     for entry in &entries {
-        let config: Map<String, Value> = entry
+        let mut config: Map<String, Value> = entry
             .get("config")
             .and_then(|v| v.as_object())
             .cloned()
             .unwrap_or_default();
+        // 导入环境身份来自别处，未带规则时按 148 保身份（包内带了则尊重包内值）
+        if !config.contains_key("gpu_rule") {
+            config.insert("gpu_rule".into(), json!(148));
+        }
         let tap = store::create_tap(&config)?;
         let tap_obj = tap.as_object().cloned().unwrap_or_default();
         let new_id = str_or(tap_obj.get("id").unwrap_or(&Value::Null), "");

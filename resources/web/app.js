@@ -24,6 +24,7 @@ const selected = new Set();   // 批量打开：勾选的环境 id
 let batchOpening = false;
 let kernelTimer = null;
 let kernelInfo = { version: "", size: 0, sources: [] };
+let kernelBoxOpen = false;
 let sysRec = 0;   // 系统建议同时打开上限（0 = 还不知道）
 
 /* ---------------- 主题（右下角圆形按钮，太阳/月亮） ---------------- */
@@ -126,9 +127,9 @@ async function refreshKernel() {
   sb.className = "pill " + (st.singbox ? "ok" : "warn");
   const busy = ["downloading", "verifying", "extracting"].includes(st.status);
   kernelInfo = { version: st.version, size: st.size, sources: st.sources };
-  $("#kernelBox").classList.toggle("hidden", st.installed && !busy);
+  $("#kernelBox").classList.toggle("hidden", st.installed && !busy && !kernelBoxOpen);
   $("#btnDownload").disabled = busy;
-  if (!st.installed || busy) {
+  if (!st.installed || busy || kernelBoxOpen) {
     const wrap = $("#dlWrap"), bar = $("#dlBar"), txt = $("#dlText"), err = $("#kernelErr");
     if (st.status === "downloading" || st.status === "verifying" || st.status === "extracting") {
       wrap.classList.remove("hidden");
@@ -150,6 +151,10 @@ async function refreshKernel() {
   }
 }
 
+$("#kernelPill").addEventListener("click", () => {
+  kernelBoxOpen = !kernelBoxOpen;
+  refreshKernel();
+});
 $("#btnDownload").addEventListener("click", async () => {
   const ok = await showConfirm({
     title: t("kernelDlTitle"),

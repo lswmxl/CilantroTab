@@ -47,6 +47,7 @@ pub fn build_args(
         ),
         format!("--fingerprint={}", py_str(&g("seed"))),
         format!("--fingerprint-platform={}", py_str(&g("platform"))),
+        format!("--fingerprint-gpu-rule={}", store::gpu_rule(tap)),
         format!("--lang={}", py_str(&g("language"))),
         format!("--timezone={}", py_str(&g("timezone"))),
         "--no-first-run".into(),

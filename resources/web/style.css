@@ -179,6 +179,7 @@ button { font: inherit; cursor: pointer; }
   font-size: 12px; padding: 5px 10px; border-radius: 999px;
   border: 1px solid var(--line); color: var(--muted); background: var(--panel2);
 }
+#kernelPill { cursor: pointer; }
 .pill.ok { color: var(--green); border-color: rgba(53,195,116,.45); }
 .pill.warn { color: #e0a63f; border-color: rgba(224,166,63,.45); }
 .update-box { display: flex; flex-direction: column; gap: 6px; }

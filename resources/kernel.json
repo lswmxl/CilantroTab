@@ -7,10 +7,10 @@
  "sources": [
   {
    "name": "个人版",
-   "url": "https://github.com/lswmxl/CilantroTab/releases/download/kernel-result/{file}"
+   "url": "https://github.com/lswmxl/CilantroTab/releases/download/kernel150-result/{file}"
   }
  ],
- "version": "148.0.7778.215",
+ "version": "150.0.7871.186",
  "kind": "zip",
  "platforms": {
   "windows": {
@@ -21,9 +21,9 @@
    "kind": "zip"
   },
   "macos": {
-   "file": "fingerprint-chromium-148.0.7778.215-x86_64.zip",
-   "sha256": "9e7666d2652d115bac65a9aee0726f956c6454e08618b8a1e0bd7ab48c2e1a00",
-   "size": 164915129,
+   "file": "fingerprint-chromium-150.0.7871.186-x86_64.zip",
+   "sha256": "8ec251ccd44a7ad0d77aba1c06a94af6dcf96c7e6934b93533a772171619ac16",
+   "size": 170366615,
    "exe_name": "Chromium",
    "kind": "zip"
   },

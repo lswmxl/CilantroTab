@@ -581,6 +581,7 @@ pub fn measure_webrtc(
             "--fingerprint-platform={}",
             crate::util::py_str(tap.get("platform").unwrap_or(&Value::Null))
         ),
+        format!("--fingerprint-gpu-rule={}", crate::store::gpu_rule(tap)),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         format!("--remote-debugging-port={}", port),

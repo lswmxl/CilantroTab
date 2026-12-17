@@ -51,6 +51,8 @@ fn defaults() -> Map<String, Value> {
     ins("noise_font", json!(true));
     ins("disable_webgpu", json!(false));
     ins("cpu_cores", json!(0));
+    // GPU 规则档：存量环境无此字段，默认 148 保持原硬件身份；新建环境记 150
+    ins("gpu_rule", json!(148));
     ins("gpu_accel", json!("default"));
     ins("dnt", json!("default"));
     ins("webrtc_policy", json!("default"));
@@ -61,6 +63,15 @@ fn defaults() -> Map<String, Value> {
     ins("persona", Value::Null);
     ins("health", Value::Null);
     m
+}
+
+/// 环境的 GPU 规则档：只有明确记 150 才走 150 规则，其余（含存量无字段）一律 148。
+pub fn gpu_rule(tap: &Map<String, Value>) -> i64 {
+    if int_field(tap.get("gpu_rule").unwrap_or(&Value::Null)) == 150 {
+        150
+    } else {
+        148
+    }
 }
 
 /// Python `int(v or 0)`，失败回 0。
@@ -380,6 +391,8 @@ pub fn validate_tap(data: &Map<String, Value>) -> Result<Value, (u16, String)> {
         let v = truthy(&get(&tap, k));
         tap.insert(k.into(), json!(v));
     }
+    let rule = gpu_rule(&tap);
+    tap.insert("gpu_rule".into(), json!(rule));
     let mut cpu = int_field(&get(&tap, "cpu_cores"));
     if !(0..=128).contains(&cpu) {
         cpu = 0;
@@ -459,6 +472,10 @@ pub fn create_tap(data: &Map<String, Value>) -> Result<Value, (u16, String)> {
     ensure_nums(&mut taps);
     let auto_seed = !truthy(data.get("seed").unwrap_or(&Value::Null));
     let mut tap = validate_tap(data)?;
+    // 新建环境走 150 规则；调用方显式带 gpu_rule 时尊重其值（导入环境带 148）
+    if !data.contains_key("gpu_rule") {
+        tap.as_object_mut().unwrap().insert("gpu_rule".into(), json!(150));
+    }
     let tap_obj = tap.as_object().unwrap().clone();
     // 指纹信号分配（与现版 create_tap 一致）
     let persona_val: Value = if auto_seed && persona::catalog_supported(&tap_obj) {
@@ -595,4 +612,43 @@ pub fn profile_dir(tap_id: &str) -> std::path::PathBuf {
     let d = paths::taps_dir().join(tap_id).join("profile");
     let _ = std::fs::create_dir_all(&d);
     d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_rule_defaults() {
+        // 存量环境无字段 -> 148；明确 150 -> 150；杂值 -> 148
+        assert_eq!(gpu_rule(&Map::new()), 148);
+        let mut m = Map::new();
+        m.insert("gpu_rule".into(), json!(150));
+        assert_eq!(gpu_rule(&m), 150);
+        m.insert("gpu_rule".into(), json!("150"));
+        assert_eq!(gpu_rule(&m), 150);
+        m.insert("gpu_rule".into(), json!(999));
+        assert_eq!(gpu_rule(&m), 148);
+
+        let home = std::env::temp_dir().join(format!("ct-test-{}", std::process::id()));
+        std::env::set_var("CILANTROTAB_HOME", &home);
+        // 新建环境默认 150
+        let mut data = Map::new();
+        data.insert("name".into(), json!("new-env"));
+        let tap = create_tap(&data).unwrap();
+        assert_eq!(tap.get("gpu_rule"), Some(&json!(150)));
+        // 显式带 148（导入路径）尊重其值
+        let mut data2 = Map::new();
+        data2.insert("name".into(), json!("imported-env"));
+        data2.insert("gpu_rule".into(), json!(148));
+        let tap2 = create_tap(&data2).unwrap();
+        assert_eq!(tap2.get("gpu_rule"), Some(&json!(148)));
+        // 存量环境编辑保存后落 148
+        let id = tap2.get("id").unwrap().as_str().unwrap().to_string();
+        let mut edit = Map::new();
+        edit.insert("note".into(), json!("x"));
+        let updated = update_tap(&id, &edit).unwrap();
+        assert_eq!(updated.get("gpu_rule"), Some(&json!(148)));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
