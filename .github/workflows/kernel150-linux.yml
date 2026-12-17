@@ -1,0 +1,150 @@
+name: kernel150-linux
+
+# 4-way sharded relay for the patched-150 dual-rule Linux kernel.
+# Every run is: setup gate (fresh setup + leg-1 snapshot only when no
+# committed snapshot exists) -> 4 shard jobs -> merge job. Merge writes
+# the next snapshot (state.json last) and dispatches the next production
+# round; remaining=0 packages fingerprint-chromium-...-linux-x64.tar.xz
+# to kernel150-result-linux. See linux/shard.sh.
+# First round: dispatch with mode=setup (or just push this branch --
+# the setup gate builds the initial snapshot either way, then the same
+# run's shards compile from it).
+
+on:
+  push:
+    branches: [kernel150-linux]
+    paths:
+      - 'linux/shard.sh'
+      - 'linux/shard.py'
+      - '.github/workflows/kernel150-linux.yml'
+      - 'kernel150/core/**'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "setup (first round) or production (shard rounds)"
+        type: string
+        default: production
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: kernel150-linux
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: System and tool versions
+        run: |
+          uname -a; lsb_release -a 2>/dev/null || cat /etc/os-release
+          nproc; free -h; df -h /
+          python3 --version; gcc --version | head -1
+          node --version 2>/dev/null || echo "node missing"
+          ninja --version 2>/dev/null || echo "ninja missing"
+          zstd --version 2>/dev/null | head -1 || echo "zstd missing"
+          gh --version | head -1
+      - name: Setup gate / fresh setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: setup
+          MODE: ${{ inputs.mode || 'production' }}
+          ROUND_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          bash linux/shard.sh 2>&1 | tee setup-log.txt
+      - name: Upload setup log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel150-linux-setup-log
+          path: |
+            setup-log.txt
+            setup-ninja-log.txt
+          retention-days: 3
+          if-no-files-found: ignore
+
+  shard:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: System and tool versions
+        run: |
+          uname -a; lsb_release -a 2>/dev/null || cat /etc/os-release
+          nproc; free -h; df -h /
+          python3 --version; gcc --version | head -1
+          node --version 2>/dev/null || echo "node missing"
+          ninja --version 2>/dev/null || echo "ninja missing"
+          zstd --version 2>/dev/null | head -1 || echo "zstd missing"
+          gh --version | head -1
+      - name: Shard compile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: shard
+          SHARD_INDEX: ${{ matrix.shard }}
+          MODE: ${{ inputs.mode || 'production' }}
+          ROUND_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          bash linux/shard.sh 2>&1 | tee shard-log.txt
+      - name: Upload shard log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel150-linux-shard-log-${{ matrix.shard }}
+          path: |
+            shard-log.txt
+            shard-ninja-log.txt
+            plan.json
+            shard-result.json
+          retention-days: 3
+          if-no-files-found: ignore
+
+  merge:
+    needs: shard
+    # Run even if a shard runner died; merge uses whatever arrived.
+    # But not when shards were skipped because setup failed.
+    if: ${{ !cancelled() && needs.shard.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: System and tool versions
+        run: |
+          uname -a; lsb_release -a 2>/dev/null || cat /etc/os-release
+          nproc; free -h; df -h /
+          python3 --version; gcc --version | head -1
+          node --version 2>/dev/null || echo "node missing"
+          ninja --version 2>/dev/null || echo "ninja missing"
+          zstd --version 2>/dev/null | head -1 || echo "zstd missing"
+          gh --version | head -1
+      - name: Shard merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: merge
+          MODE: ${{ inputs.mode || 'production' }}
+          ROUND_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          bash linux/shard.sh 2>&1 | tee merge-log.txt
+      - name: Upload merge log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel150-linux-merge-log
+          path: |
+            merge-log.txt
+            merge-ninja-log.txt
+            merge-result.json
+          retention-days: 3
+          if-no-files-found: ignore

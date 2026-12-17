@@ -116,22 +116,22 @@ index 0000000000..616bbe6442
 +
 +// Chromium version list (for seed-based selection)
 +constexpr const char* kChromiumVersions[] = {
-+    "148.0.7778.217",
-+    "148.0.7778.179",
-+    "148.0.7778.168",
-+    "148.0.7778.97"
++    "150.0.7871.186",
++    "150.0.7871.181",
++    "150.0.7871.124",
++    "150.0.7871.114"
 +};
 +
 +// Edge full version list (Client Hints, for seed-based selection)
 +constexpr const char* kEdgeVersions[] = {
-+    "148.0.3967.54",
-+    "148.0.3967.96",
-+    "148.0.3967.83",
-+    "148.0.3967.70"
++    "150.0.4078.65",
++    "150.0.4078.144",
++    "150.0.4078.80",
++    "150.0.4078.48"
 +};
 +
 +// Default version for User-Agent string suffix (reduced)
-+constexpr const char* kEdgeUAVersion = "148.0.0.0";
++constexpr const char* kEdgeUAVersion = "150.0.0.0";
 +
 +// User-Agent string suffixes
 +constexpr const char* kEdgeUASuffix = " Edg/";
