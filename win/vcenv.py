@@ -32,9 +32,16 @@ def vcvars_path():
 def build_env():
     """Return os.environ overlaid with vcvars64 variables."""
     bat = vcvars_path()
+    # shell=True with a single string: passing this as a list makes Python
+    # quote the whole cmd /c argument, and cmd then fails to parse the
+    # embedded quotes around the vcvars path (setup run #3 failure).
     proc = subprocess.run(
-        ["cmd.exe", "/c", 'call "%s" >nul && set' % bat],
-        check=True, capture_output=True, text=True)
+        'call "%s" >nul && set' % bat,
+        shell=True, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "vcvars64.bat failed rc=%d\nstdout tail:\n%s\nstderr tail:\n%s"
+            % (proc.returncode, proc.stdout[-2000:], proc.stderr[-2000:]))
     env = dict(os.environ)
     for line in proc.stdout.splitlines():
         if "=" in line:
