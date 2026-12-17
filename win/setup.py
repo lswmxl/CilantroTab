@@ -158,8 +158,10 @@ def main():
              [sys.executable, r"tools\gn\bootstrap\bootstrap.py",
               "-o", r"out\Default\gn.exe", "--skip-generate-buildfiles"],
              timeout=1200, cwd=SRC, env=env)
+    # Absolute exe path: CreateProcess resolves a relative executable
+    # against the parent's cwd, not the child's (setup run #4 failure).
     run_step("gn-gen",
-             [r"out\Default\gn.exe", "gen", r"out\Default",
+             [SRC / "out" / "Default" / "gn.exe", "gen", r"out\Default",
               "--fail-on-unused-args"],
              timeout=1200, cwd=SRC, env=env)
 
