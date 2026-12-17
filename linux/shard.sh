@@ -522,6 +522,18 @@ run_shard() {
   restore_base
   ensure_toolchain || exit 1
   python3 linux/shard.py plan "$OUT" "$SHARD_INDEX" "$NSHARDS" "$WORK/plan.json" || exit 1
+  # An empty plan while ninja still has work means the partitioner is
+  # broken; fail loudly instead of uploading an empty shard tarball.
+  local planned remaining_now
+  planned="$(python3 -c 'import json; print(json.load(open("'"$WORK"'/plan.json"))["remaining_edges_approx"])')"
+  if [ "$planned" = 0 ]; then
+    remaining_now="$(remaining_edges)"
+    if [ "$remaining_now" != 0 ]; then
+      log "ERROR: plan found 0 dirty edges but ninja reports $remaining_now remaining"
+      exit 1
+    fi
+    log "plan and ninja agree: nothing left to compile"
+  fi
   python3 linux/shard.py manifest "$OUT" "$WORK/manifest.json" || exit 1
   run_ninja_until $((DEADLINE_TS - SNAP_RESERVE)) \
     "$WORK/shard-ninja-log.txt" shard_target

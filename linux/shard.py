@@ -27,6 +27,8 @@ import sys
 
 def split_escaped(text):
     """Split on unescaped spaces, resolving ninja $ escapes per token."""
+    if "$" not in text:  # fast path: the overwhelming majority of lines
+        return text.split()
     tokens, buf, i, n = [], [], 0, len(text)
     while i < n:
         ch = text[i]
@@ -48,6 +50,16 @@ def split_escaped(text):
 
 def escape_path(path):
     return path.replace("$", "$$").replace(" ", "$ ").replace(":", "$:")
+
+
+def normalize(path):
+    # gn writes root outputs as ./chrome while ninja (and we) call the
+    # target "chrome"; without folding ./ away, the chrome edge is never
+    # found and the plan comes out empty (first Linux round: all four
+    # shards uploaded nothing).
+    while path.startswith("./"):
+        path = path[2:]
+    return path
 
 
 def read_edges(outdir):
@@ -84,8 +96,8 @@ def read_edges(outdir):
                 rest = split_escaped(body[cut + 2:])
                 if not outputs or not rest:
                     continue
-                inputs = [t for t in rest[1:] if t not in ("|", "||")]
-                edges.append((outputs, rest[0], inputs))
+                inputs = [normalize(t) for t in rest[1:] if t not in ("|", "||")]
+                edges.append(([normalize(o) for o in outputs], rest[0], inputs))
 
     parse("build.ninja")
     return edges
