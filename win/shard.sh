@@ -105,8 +105,54 @@ print("snapshot verified, leg", st["leg"])
 PYEOF
   local joined="$STATE_DL/.joined"; : > "$joined"
   for n in $names; do cat "$STATE_DL/$n" >> "$joined"; done
-  zstd -d -T0 -c "$joined" | tar -xf - -C ucw \
-    || { log "ERROR: snapshot extract failed; aborting"; exit 1; }
+  # Git Bash tar cannot create the source tree's symlinks on Windows
+  # (run #8: 28 symlink errors, everything else extracted). Tolerate
+  # that specific failure: verify sentinels, then materialize each
+  # failed symlink as a copy of its target (or a git-style placeholder
+  # file when the target does not exist on Windows, e.g. mac paths).
+  # Materialized copies enter the next snapshot as regular files, so
+  # this self-heals after one round.
+  local tar_err="$STATE_DL/tar-err.txt"
+  zstd -d -T0 -c "$joined" | tar -xf - -C ucw 2>"$tar_err"
+  local pipe_rc=("${PIPESTATUS[@]}")
+  if [ "${pipe_rc[0]}" != 0 ]; then
+    cat "$tar_err" >&2
+    log "ERROR: snapshot decompress failed (zstd rc ${pipe_rc[0]}); aborting"
+    exit 1
+  fi
+  if [ "${pipe_rc[1]}" != 0 ]; then
+    cat "$tar_err" >&2
+    if [ ! -f ucw/build/src/out/Default/build.ninja ] \
+       || [ ! -f ucw/build/src/out/Default/.ninja_log ]; then
+      log "ERROR: snapshot extract failed and sentinels missing; aborting"
+      exit 1
+    fi
+    log "WARN: tar rc ${pipe_rc[1]} but sentinels present; materializing failed symlinks"
+    python - "$tar_err" <<'PYEOF' || { log "ERROR: symlink materialize failed; aborting"; exit 1; }
+import os, re, shutil, sys
+pat = re.compile(r"^tar: (.+): Cannot create symlink to '(.+)'")
+made = 0
+for line in open(sys.argv[1], errors="ignore"):
+    m = pat.match(line.strip())
+    if not m:
+        continue
+    link, target = m.group(1), m.group(2)
+    dest = os.path.join("ucw", link)
+    src = os.path.normpath(os.path.join(os.path.dirname(dest), target))
+    if os.path.lexists(dest):
+        continue
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if os.path.isdir(src):
+        shutil.copytree(src, dest)
+    elif os.path.isfile(src):
+        shutil.copy2(src, dest)
+    else:
+        with open(dest, "w", newline="\n") as f:
+            f.write(target)
+    made += 1
+print("materialized", made, "symlinks")
+PYEOF
+  fi
   rm -rf "$STATE_DL"
   log "restored base leg $BASE_LEG from $STATE_TAG"
   df -h . | tail -1
