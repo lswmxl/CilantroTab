@@ -65,7 +65,9 @@ try {
     Log "LongPathsEnabled=1"
 } catch { Log "WARN: could not set LongPathsEnabled: $_" }
 git config --global core.longpaths true
-git config --global core.autocrlf false
+# NOTE: do NOT set core.autocrlf=false. clone.py feeds gsutil.patch to
+# `git apply` via Python text-mode stdin, which becomes CRLF on Windows;
+# it only applies to a CRLF (autocrlf=true, the runner default) checkout.
 
 # ---- python3 alias + httplib2 (wrapper README requirement) -----------
 $py = (Get-Command python -ErrorAction Stop).Source
