@@ -32,12 +32,18 @@ def ninja_exe(src):
     return str(exe)
 
 
-def remaining(src, targets):
-    """Print remaining edge count from a ninja dry run (0 when clean)."""
+def remaining(src, targets, list_edges=False):
+    """Print remaining edge count from a ninja dry run (0 when clean).
+
+    With list_edges, print the dry-run edge lines first (tail diagnosis:
+    which few edges are left), then the count as the last line.
+    """
     cmd = [ninja_exe(src), "-n", "-C", "out/Default"] + targets
     proc = subprocess.run(cmd, cwd=src, env=build_env(),
                           capture_output=True, text=True)
     out = proc.stdout + proc.stderr
+    if list_edges:
+        print(out[-8000:])
     counts = re.findall(r"\[(\d+)/(\d+)\]", out)
     if counts:
         print(counts[-1][1])
@@ -100,10 +106,12 @@ def main():
     parser.add_argument("--deadline-ts", type=float)
     parser.add_argument("-j", type=int, default=4)
     parser.add_argument("--remaining", action="store_true")
+    parser.add_argument("--list", action="store_true",
+                        help="with --remaining, also print the edge list")
     parser.add_argument("targets", nargs="+")
     args = parser.parse_args()
     if args.remaining:
-        return remaining(args.src, args.targets)
+        return remaining(args.src, args.targets, list_edges=args.list)
     if not args.log or not args.deadline_ts:
         parser.error("--log and --deadline-ts are required unless --remaining")
     return run(args.src, args.targets, args.j, args.log, args.deadline_ts)

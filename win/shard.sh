@@ -474,10 +474,22 @@ run_merge() {
   # to link/package edges the shard-only reduction collapses. The merge
   # runner has the full tree: spend its remaining budget compiling
   # chrome/chromedriver itself, covering the final links too.
+  if [ "$after" != 0 ] && [ "$after" -le 50 ]; then
+    log "tail edges remaining (dry-run list):"
+    python win/run_ninja.py --src "$SRC" --remaining --list \
+      chrome chromedriver 2>&1 | tr -d '\r' || true
+  fi
   if [ "$after" != 0 ] && [ $((COMPILE_DEADLINE - $(now))) -gt 600 ]; then
     local rc=0
     compile_until "$WORK/merge-ninja-log.txt" chrome chromedriver || rc=$?
     log "merge compile rc=$rc progress $(progress_of "$WORK/merge-ninja-log.txt")"
+    if [ "$rc" != 0 ] && [ "$rc" != 124 ]; then
+      # Surface the actual ninja error in the role log; without this the
+      # fail-*.txt tail shows only the gate verdict (run #13: rc=1 at
+      # [1/5], cause invisible).
+      log "merge ninja log tail:"
+      tail -n 150 "$WORK/merge-ninja-log.txt" 2>/dev/null | tr -d '\r'
+    fi
     after="$(remaining_edges)"
     log "remaining edges after merge compile: $after (before: $before)"
   fi
@@ -500,9 +512,12 @@ PYEOF
   # Gate: the round must clearly reduce remaining work, else discard it and
   # keep the base snapshot. The threshold is low on purpose: tail rounds
   # legitimately clear only a few hundred edges; the gate catches a broken
-  # merge (~0/negative reduction), not slow rounds.
+  # merge (~0/negative reduction), not slow rounds. When fewer than 50
+  # edges remain in total, any positive reduction passes (a 5->1 tail
+  # round can never clear 50).
   if [ "$after" != 0 ] \
-     && { [ "$after" -ge "$before" ] || [ $((before - after)) -lt 50 ]; }; then
+     && { [ "$after" -ge "$before" ] \
+          || { [ "$before" -ge 50 ] && [ $((before - after)) -lt 50 ]; }; }; then
     log "ERROR: merge gate FAILED (reduction $((before - after))); discarding, base snapshot untouched"
     echo "::error::merge gate FAILED before=$before after=$after reduction=$((before - after))"
     exit 1
