@@ -94,6 +94,35 @@ pub fn brand_version_args(tap: &Map<String, Value>) -> Vec<String> {
     }
 }
 
+/// 内核进程的区域环境变量：Intl API 的默认区域取 ICU 默认值，
+/// 跟随系统区域而非 --lang / intl.app_locale（台架实测：系统 zh-CN 时
+/// --lang=en-GB 下 Intl 仍报 zh-CN，注入 LANG/LC_ALL 后跟随环境语言）。
+/// 启动、量测、健康检查三条拉起内核的路径统一注入。
+pub fn locale_env(tap: &Map<String, Value>) -> Vec<(String, String)> {
+    let lang = tap
+        .get("language")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if lang.is_empty() {
+        return Vec::new();
+    }
+    // en-GB -> en_GB.UTF-8；已是下划线/带编码的原样归一
+    let base = lang.split('.').next().unwrap_or(lang).replace('-', "_");
+    let posix = format!("{}.UTF-8", base);
+    let short = base.split('_').next().unwrap_or(&base);
+    let language = if short == base {
+        base.clone()
+    } else {
+        format!("{}:{}", base, short)
+    };
+    vec![
+        ("LANG".to_string(), posix.clone()),
+        ("LC_ALL".to_string(), posix),
+        ("LANGUAGE".to_string(), language),
+    ]
+}
+
 /// Python `int(v or 0)`，失败回 0。
 fn int_field(v: &Value) -> i64 {
     if truthy(v) {
@@ -692,5 +721,20 @@ mod tests {
         // 150 + Edge 不带
         m.insert("brand".into(), json!("Edge"));
         assert!(brand_version_args(&m).is_empty());
+    }
+
+    #[test]
+    fn locale_env_follows_language() {
+        assert!(locale_env(&Map::new()).is_empty());
+        let mut m = Map::new();
+        m.insert("language".into(), json!("en-GB"));
+        let env = locale_env(&m);
+        assert!(env.contains(&("LANG".to_string(), "en_GB.UTF-8".to_string())));
+        assert!(env.contains(&("LC_ALL".to_string(), "en_GB.UTF-8".to_string())));
+        assert!(env.contains(&("LANGUAGE".to_string(), "en_GB:en".to_string())));
+        m.insert("language".into(), json!("de"));
+        let env = locale_env(&m);
+        assert!(env.contains(&("LANG".to_string(), "de.UTF-8".to_string())));
+        assert!(env.contains(&("LANGUAGE".to_string(), "de".to_string())));
     }
 }

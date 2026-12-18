@@ -155,6 +155,33 @@ fn accept_chain(lang: &str) -> String {
     parts.join(",")
 }
 
+/// 把语言链与 app_locale 同步进一份偏好 Map 的 intl 节，返回是否有改动。
+/// app_locale 正位在 Local State（prefs::kApplicationLocale），Preferences
+/// 里也写一份无害；Intl 默认区域实际靠进程环境变量（store::locale_env），
+/// 台架实测单写 app_locale 不足以让 Intl 跟随。
+fn sync_intl_prefs(prefs: &mut Map<String, Value>, lang: &str) -> bool {
+    let chain = accept_chain(lang);
+    let mut intl: Map<String, Value> = match prefs.get("intl") {
+        Some(Value::Object(m)) => m.clone(),
+        _ => Map::new(),
+    };
+    let mut changed = false;
+    for (key, want) in [
+        ("accept_languages", chain.as_str()),
+        ("selected_languages", chain.as_str()),
+        ("app_locale", lang),
+    ] {
+        if intl.get(key).and_then(|v| v.as_str()) != Some(want) {
+            intl.insert(key.into(), json!(want));
+            changed = true;
+        }
+    }
+    if changed {
+        prefs.insert("intl".into(), Value::Object(intl));
+    }
+    changed
+}
+
 /// 启动前把 Do Not Track 与语言链写进档案 Preferences（写坏不挡启动）。
 pub fn apply_launch_prefs(tap_id: &str, tap: &Map<String, Value>) {
     let _ = (|| -> Result<(), String> {
@@ -184,29 +211,35 @@ pub fn apply_launch_prefs(tap_id: &str, tap: &Map<String, Value>) {
         let lang = str_or(tap.get("language").unwrap_or(&Value::Null), "")
             .trim()
             .to_string();
+        if !lang.is_empty() && sync_intl_prefs(&mut prefs, &lang) {
+            changed = true;
+        }
+        if changed {
+            if let Some(parent) = prefs_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let text = serde_json::to_string(&Value::Object(prefs)).unwrap_or_default();
+            crate::util::atomic_write_text(&prefs_path, &text).map_err(|e| e.to_string())?;
+        }
+        // app_locale 正位：user-data-dir 下的 Local State
         if !lang.is_empty() {
-            let chain = accept_chain(&lang);
-            let mut intl: Map<String, Value> = match prefs.get("intl") {
-                Some(Value::Object(m)) => m.clone(),
-                _ => Map::new(),
+            let ls_path = store::profile_dir(tap_id).join("Local State");
+            let mut ls: Map<String, Value> = if ls_path.is_file() {
+                match crate::util::read_json(&ls_path) {
+                    Some(Value::Object(m)) => m,
+                    _ => Map::new(),
+                }
+            } else {
+                Map::new()
             };
-            if intl.get("accept_languages").and_then(|v| v.as_str()) != Some(chain.as_str())
-                || intl.get("selected_languages").and_then(|v| v.as_str()) != Some(chain.as_str())
-            {
-                intl.insert("accept_languages".into(), json!(chain));
-                intl.insert("selected_languages".into(), json!(chain));
-                prefs.insert("intl".into(), Value::Object(intl));
-                changed = true;
+            if sync_intl_prefs(&mut ls, &lang) {
+                if let Some(parent) = ls_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let text = serde_json::to_string(&Value::Object(ls)).unwrap_or_default();
+                crate::util::atomic_write_text(&ls_path, &text).map_err(|e| e.to_string())?;
             }
         }
-        if !changed {
-            return Ok(());
-        }
-        if let Some(parent) = prefs_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let text = serde_json::to_string(&Value::Object(prefs)).unwrap_or_default();
-        crate::util::atomic_write_text(&prefs_path, &text).map_err(|e| e.to_string())?;
         Ok(())
     })();
 }
@@ -373,6 +406,7 @@ impl Launcher {
         let log2 = log.try_clone().map_err(|e| (500, e.to_string()))?;
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..])
+            .envs(store::locale_env(&tap_obj))
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log2));
         procutil::configure_spawn(&mut cmd, true);
@@ -505,4 +539,26 @@ fn inject_cookies(port: u16, pending: &std::path::Path) {
         return;
     }
     let _ = std::fs::remove_file(pending);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_intl_prefs_writes_app_locale() {
+        let mut prefs = Map::new();
+        assert!(sync_intl_prefs(&mut prefs, "en-GB"));
+        let intl = prefs.get("intl").unwrap().as_object().unwrap();
+        assert_eq!(intl.get("app_locale").unwrap(), "en-GB");
+        assert_eq!(intl.get("accept_languages").unwrap(), "en-GB,en-US,en");
+        assert_eq!(intl.get("selected_languages").unwrap(), "en-GB,en-US,en");
+        // 已同步时无改动
+        assert!(!sync_intl_prefs(&mut prefs, "en-GB"));
+        // 语言变更时三键一起更新
+        assert!(sync_intl_prefs(&mut prefs, "de-DE"));
+        let intl = prefs.get("intl").unwrap().as_object().unwrap();
+        assert_eq!(intl.get("app_locale").unwrap(), "de-DE");
+        assert_eq!(intl.get("accept_languages").unwrap(), "de-DE,de,en-US,en");
+    }
 }

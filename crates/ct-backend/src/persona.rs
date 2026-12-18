@@ -126,6 +126,10 @@ pub fn measure_tap(tap: &Map<String, Value>, base_url: &str) -> Result<Value, St
         format!("--remote-debugging-port={}", port),
         "--remote-allow-origins=*".into(),
     ];
+    let lang = crate::util::str_or(tap.get("language").unwrap_or(&Value::Null), "");
+    if !lang.is_empty() {
+        args.push(format!("--lang={}", lang));
+    }
     args.extend(crate::store::brand_version_args(tap));
     if tap.get("gpu_accel").and_then(|v| v.as_str()) != Some("on") {
         args.push("--disable-gpu".into());
@@ -146,6 +150,7 @@ pub fn measure_tap(tap: &Map<String, Value>, base_url: &str) -> Result<Value, St
     args.push(base_url.to_string());
     let mut cmd = Command::new(&args[0]);
     cmd.args(&args[1..])
+        .envs(crate::store::locale_env(tap))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     crate::procutil::configure_spawn(&mut cmd, false);
