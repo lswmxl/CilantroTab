@@ -414,8 +414,44 @@ run_package() {
   log "result published to $RESULT_TAG"
 }
 
+# Tail-link fixup (runs #13/#14): blink/common's user_agent_metadata.cc
+# (002 patch) references switches::kFingerprint* defined in
+# components/ungoogled, but no BUILD.gn dep pulls ungoogled_switches
+# into chromedriver's link, so lld-link fails with undefined symbols
+# (Linux/macOS tolerate this in shared libs; Windows does not).
+# Replace the five switch constants with their literal values in that
+# one TU: same strings, no link dependency, one recompile. Idempotent;
+# the fixed source enters the next snapshot and persists. Core patches
+# untouched on purpose (relay self-heals on every merge).
+apply_tail_link_fixup() {
+  python - "$SRC" <<'PYEOF' || { log "ERROR: tail link fixup failed"; exit 1; }
+import os, re, sys
+path = os.path.join(sys.argv[1], "third_party", "blink", "common",
+                    "user_agent", "user_agent_metadata.cc")
+data = open(path, "rb").read()
+repls = [
+    (rb"switches::kFingerprintBrandVersion(?![A-Za-z])",
+     b'"fingerprint-brand-version"'),
+    (rb"switches::kFingerprintBrand(?![A-Za-z])", b'"fingerprint-brand"'),
+    (rb"switches::kFingerprintPlatformVersion(?![A-Za-z])",
+     b'"fingerprint-platform-version"'),
+    (rb"switches::kFingerprintPlatform(?![A-Za-z])",
+     b'"fingerprint-platform"'),
+    (rb"switches::kFingerprint(?![A-Za-z])", b'"fingerprint"'),
+]
+total = 0
+for pat, new in repls:
+    data, n = re.subn(pat, new, data)
+    total += n
+if total:
+    open(path, "wb").write(data)
+print("tail link fixup: replaced %d switches:: refs" % total)
+PYEOF
+}
+
 run_merge() {
   restore_base
+  apply_tail_link_fixup
   local before after
   before="$(remaining_edges)"
   log "remaining edges before merge: $before"
