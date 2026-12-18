@@ -33,6 +33,11 @@ use std::sync::Arc;
 /// 凭证文件异常不挡启动（与现版 App 初始化一致）。
 pub fn prepare(port: u16) -> Arc<server::AppState> {
     paths::ensure_dirs();
+    // 清理无主环境档案目录（旧版删除未清/删除时文件占用残留）。
+    // 此时本进程尚无环境在跑；失败不阻断启动。
+    let _ = std::panic::catch_unwind(|| {
+        store::cleanup_orphan_tap_dirs();
+    });
     let _ = std::panic::catch_unwind(|| {
         settings::ensure_api_settings();
     });

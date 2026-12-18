@@ -59,10 +59,8 @@ jobs:
           mkdir -p dist/CilantroTab-intel-personal
           APP=$(ls -d target/release/bundle/macos/*.app)
           ditto "$APP" "dist/CilantroTab-intel-personal/CilantroTab.app"
-          # 内核 zip 一并打包：可手动导入，也可由程序按清单从 kernel150-result 下载
-          gh release download kernel150-result \
-            --pattern 'fingerprint-chromium-150.0.7871.186-x86_64.zip' \
-            --dir dist/CilantroTab-intel-personal
+          # 只打包客户端，包内不带内核 zip：已装内核不受影响，
+          # 新装走程序内按清单（150）下载或手动导入。
           ls -la dist/CilantroTab-intel-personal
           ditto -c -k --keepParent dist/CilantroTab-intel-personal \
             CilantroTab-v1.1.2-macos-intel-personal.zip
@@ -70,11 +68,11 @@ jobs:
           gh release view intel-app-personal >/dev/null 2>&1 || \
             gh release create intel-app-personal \
               --title "CilantroTab Intel 个人版" \
-              --notes "Intel Mac 个人版（150 双规则内核验收版）：程序 + 自编 patched 150 x86_64 内核。自用，不分发。"
+              --notes "Intel Mac 个人版：只含客户端，内核走程序内下载。自用，不分发。"
           gh release upload intel-app-personal \
             CilantroTab-v1.1.2-macos-intel-personal.zip --clobber
           gh release edit intel-app-personal \
-            --notes "Intel Mac 个人版（150 双规则内核验收版）：程序 + 自编 patched 150 x86_64 内核（fingerprint-chromium-150.0.7871.186-x86_64.zip）。老环境自动带 --fingerprint-gpu-rule=148 保持原身份，新建环境走 150 规则，导入环境按 148。验收三条：148 档信号对目录、150 档对 150 扫描、canvas 读回不崩。本包修复 Intl 语言泄漏（Intl API 区域跟随环境语言，不再漏系统 zh-CN）与 Mac 标题栏下移居中；含此前新建环境 UA 报 Chrome 150（老环境仍 148）。自用，不分发。"
+            --notes "Intel Mac 个人版：只含客户端，包内不再带内核 zip；已装的 150 内核不受影响，新装走程序内按清单下载或手动导入。本包修复删除环境 bug：删除环境同时删档案目录、编号只增不复用、启动清理无主目录，删后新建为空白环境，不再带回旧标签页/Cookie。含此前修复：Intl 语言泄漏、Mac 标题栏下移居中、新建环境 UA 报 Chrome 150（老环境仍 148 规则保身份）。自用，不分发。"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

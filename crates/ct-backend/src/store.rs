@@ -557,20 +557,35 @@ pub fn create_tap(data: &Map<String, Value>) -> Result<Value, (u16, String)> {
     };
     tap.as_object_mut().unwrap().insert("persona".into(), persona_val);
 
-    let seq = read_seq() + 1;
-    write_seq(seq);
-    tap.as_object_mut().unwrap().insert("num".into(), json!(seq));
-
+    // 编号只增不复用：id 与 num 共用同一序列，初值取
+    // max(计数器, 现存 id 数字, 现存 num)，删掉的编号永不回填，
+    // 否则新环境会命中旧档案目录、带回旧标签页/Cookie（隔离被打破）。
+    // 残留的无主目录（旧版删除未清）也跳过，绝不继承。
     let existing: HashSet<String> = taps
         .iter()
         .filter_map(|e| e.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
         .collect();
-    let mut n = taps.len() as i64 + 1;
-    let mut tap_id = format!("tap-{:02}", n);
-    while existing.contains(&tap_id) {
-        n += 1;
-        tap_id = format!("tap-{:02}", n);
+    let mut n = read_seq();
+    for e in taps.iter() {
+        if let Some(o) = e.as_object() {
+            n = n.max(tap_num(o));
+            if let Some(id) = o.get("id").and_then(|v| v.as_str()) {
+                if let Some(m) = tap_id_num(id) {
+                    n = n.max(m);
+                }
+            }
+        }
     }
+    loop {
+        n += 1;
+        let cand = format!("tap-{:02}", n);
+        if !existing.contains(&cand) && !paths::taps_dir().join(&cand).exists() {
+            break;
+        }
+    }
+    write_seq(n);
+    tap.as_object_mut().unwrap().insert("num".into(), json!(n));
+    let tap_id = format!("tap-{:02}", n);
     tap.as_object_mut().unwrap().insert("id".into(), json!(tap_id));
     let used: HashSet<i64> = taps
         .iter()
@@ -631,6 +646,39 @@ pub fn update_tap(tap_id: &str, data: &Map<String, Value>) -> Result<Value, (u16
     Ok(out)
 }
 
+/// 环境 id 白名单：tap-<正整数>。删目录前必验，防路径穿越。
+fn tap_id_num(tap_id: &str) -> Option<i64> {
+    let rest = tap_id.strip_prefix("tap-")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match rest.parse::<i64>() {
+        Ok(n) if n > 0 => Some(n),
+        _ => None,
+    }
+}
+
+/// 删除环境档案目录整目录。目录不存在视为已删净；失败记日志返回
+/// false，残留成为无主目录，由启动清理重试，绝不静默假装删净。
+fn remove_tap_dir(tap_id: &str) -> bool {
+    if tap_id_num(tap_id).is_none() {
+        paths::slog(&format!("delete_tap: refuse bad id {tap_id:?}"));
+        return false;
+    }
+    let dir = paths::taps_dir().join(tap_id);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            paths::slog(&format!(
+                "delete_tap: remove {} failed: {e} (startup cleanup will retry)",
+                dir.display()
+            ));
+            false
+        }
+    }
+}
+
 pub fn delete_tap(tap_id: &str) {
     let _g = LOCK.lock().unwrap();
     let taps: Vec<Value> = load_raw()
@@ -638,6 +686,39 @@ pub fn delete_tap(tap_id: &str) {
         .filter(|e| e.get("id").and_then(|v| v.as_str()) != Some(tap_id))
         .collect();
     save_raw(&taps);
+    // 记录删掉的同时删档案目录（调用方已先 stop 该环境）。
+    // 删失败（文件占用等）不回滚记录：残留目录无主，启动清理重试；
+    // 且新编号只增不复用，不会再被新环境命中。
+    remove_tap_dir(tap_id);
+}
+
+/// 启动清理无主档案目录：taps_dir 下 tap-* 目录若 id 不在现存环境
+/// 记录中，删除。仅在 prepare() 调用——此时本进程尚无环境在跑。
+/// 清理失败只记日志，不阻断启动。返回删掉的目录数。
+pub fn cleanup_orphan_tap_dirs() -> usize {
+    let _g = LOCK.lock().unwrap();
+    let alive: HashSet<String> = load_raw()
+        .iter()
+        .filter_map(|e| e.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect();
+    let mut removed = 0;
+    let entries = match std::fs::read_dir(paths::taps_dir()) {
+        Ok(rd) => rd,
+        Err(_) => return 0,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if tap_id_num(&name).is_none() || alive.contains(&name) {
+            continue;
+        }
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) && remove_tap_dir(&name) {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        paths::slog(&format!("startup: removed {removed} orphan tap dir(s)"));
+    }
+    removed
 }
 
 /// 量测线程专用：直接写指纹信号记录，不走 validate/变更检测（避免自触发）。
@@ -667,8 +748,12 @@ pub fn profile_dir(tap_id: &str) -> std::path::PathBuf {
 mod tests {
     use super::*;
 
+    // CILANTROTAB_HOME 是进程级环境变量，用它的测试须串行。
+    static HOME_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn gpu_rule_defaults() {
+        let _home_guard = HOME_LOCK.lock().unwrap();
         // 存量环境无字段 -> 148；明确 150 -> 150；杂值 -> 148
         assert_eq!(gpu_rule(&Map::new()), 148);
         let mut m = Map::new();
@@ -721,6 +806,63 @@ mod tests {
         // 150 + Edge 不带
         m.insert("brand".into(), json!("Edge"));
         assert!(brand_version_args(&m).is_empty());
+    }
+
+    #[test]
+    fn delete_removes_profile_and_id_not_reused() {
+        let _home_guard = HOME_LOCK.lock().unwrap();
+        let home = std::env::temp_dir().join(format!("ct-test-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::set_var("CILANTROTAB_HOME", &home);
+
+        let mk = |name: &str| {
+            let mut d = Map::new();
+            d.insert("name".into(), json!(name));
+            create_tap(&d).unwrap()
+        };
+        let a = mk("a");
+        let a_id = a.get("id").unwrap().as_str().unwrap().to_string();
+        // 模拟旧环境档案内容（标签页/Cookie 落盘处）
+        let marker = paths::taps_dir().join(&a_id).join("profile").join("Cookies");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, b"old").unwrap();
+
+        delete_tap(&a_id);
+        assert!(!paths::taps_dir().join(&a_id).exists(), "档案目录应随删除清掉");
+        assert!(get_tap(&a_id).is_none());
+
+        // 删后新建：编号不复用，档案为空
+        let b = mk("b");
+        let b_id = b.get("id").unwrap().as_str().unwrap().to_string();
+        assert_ne!(b_id, a_id);
+        assert!(tap_id_num(&b_id).unwrap() > tap_id_num(&a_id).unwrap());
+        let b_profile = paths::taps_dir().join(&b_id).join("profile");
+        assert!(!b_profile.join("Cookies").exists());
+
+        // 无主目录启动清理：现存环境目录保留，无主/非法名不动活的
+        let orphan = paths::taps_dir().join("tap-999").join("profile");
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("Cookies"), b"x").unwrap();
+        let stray = paths::taps_dir().join("not-a-tap");
+        std::fs::create_dir_all(&stray).unwrap();
+        assert_eq!(cleanup_orphan_tap_dirs(), 1);
+        assert!(!paths::taps_dir().join("tap-999").exists());
+        assert!(paths::taps_dir().join(&b_id).exists(), "现存环境目录不能误删");
+        assert!(stray.exists(), "非 tap-* 目录不归清理管");
+
+        // 路径穿越 id 拒绝删目录
+        assert!(!remove_tap_dir("../tap-01"));
+        assert!(!remove_tap_dir("tap-"));
+        assert!(!remove_tap_dir("tap-0"));
+        assert!(paths::taps_dir().join(&b_id).exists());
+
+        // 存量 id 不撞：计数器落后于现存最大 id 时新号在其后
+        write_seq(1);
+        let c = mk("c");
+        let c_id = c.get("id").unwrap().as_str().unwrap().to_string();
+        assert!(tap_id_num(&c_id).unwrap() > tap_id_num(&b_id).unwrap());
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
