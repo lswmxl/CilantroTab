@@ -11,7 +11,10 @@
 #          self-compile chrome/chromedriver for the rest of the budget,
 #          verify remaining-edge reduction >= 50, then snapshot leg+1
 #          (state.json last = commit point) and trigger the next round.
-#          remaining=0 packages kernel150-result-win instead.
+#          remaining=0 packages kernel150-result-win-r2 instead.
+# r2 delta (deviceMemory/Intl/canvas) is injected into the restored
+# snapshot tree by win/delta_r2.py in shard and merge roles; the old
+# kernel150-result-win release is preserved untouched.
 #
 # Runs in Git Bash on windows-latest; WORK uses mixed D:/ paths so both
 # bash tools and native python.exe accept them.
@@ -20,7 +23,7 @@ set -uo pipefail
 REPO="${GITHUB_REPOSITORY:?}"
 STATE_TAG="build-state-150-win"
 SHARDS_TAG="build-state-150-shards-win"
-RESULT_TAG="kernel150-result-win"
+RESULT_TAG="kernel150-result-win-r2"
 RESULT_FILE="fingerprint-chromium-150.0.7871.186-windows-x64.zip"
 ROLE="${ROLE:?}"
 SHARD_INDEX="${SHARD_INDEX:-0}"
@@ -344,6 +347,7 @@ run_setup() {
 # ------------------------------------------------------------ shard role
 run_shard() {
   restore_base
+  python win/delta_r2.py "$SRC" "$WORK/kernel150/core/patches/extra/fingerprint" || exit 1
   python win/shard.py plan "$OUT" "$SHARD_INDEX" "$NSHARDS" "$WORK/plan.json" \
     || exit 1
   python win/shard.py manifest "$OUT" "$WORK/manifest.json" || exit 1
@@ -451,6 +455,7 @@ PYEOF
 
 run_merge() {
   restore_base
+  python win/delta_r2.py "$SRC" "$WORK/kernel150/core/patches/extra/fingerprint" || exit 1
   apply_tail_link_fixup
   local before after
   before="$(remaining_edges)"
