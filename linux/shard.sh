@@ -12,7 +12,10 @@
 #   merge  restore snapshot, overlay shard outputs, merge .ninja_log /
 #          .ninja_deps, compile the tail itself, verify the remaining-edge
 #          reduction gate, then snapshot (state.json last) and dispatch
-#          the next production round. remaining=0 packages the tar.xz.
+#          the next production round. remaining=0 packages the tar.xz
+#          to kernel150-result-linux-r2 (old result release preserved).
+# r2 delta (deviceMemory/Intl/canvas) is injected into the restored
+# snapshot tree by linux/delta_r2.py in shard and merge roles.
 #
 # No docker: on x86_64 the wrapper's toolchain steps download prebuilt
 # clang/rust/sysroot (tools/clang/scripts/update.py, tools/rust/
@@ -29,7 +32,7 @@ NSHARDS=4
 ROUND_ID="${ROUND_ID:-manual}"
 STATE_TAG="build-state-150-linux"
 SHARDS_TAG="build-state-150-shards-linux"
-RESULT_TAG="kernel150-result-linux"
+RESULT_TAG="kernel150-result-linux-r2"
 RESULT_FILE="fingerprint-chromium-150.0.7871.186-linux-x64.tar.xz"
 WRAPPER_REPO="https://github.com/ungoogled-software/ungoogled-chromium-portablelinux.git"
 WRAPPER_TAG="150.0.7871.186-1"
@@ -521,6 +524,7 @@ run_shard() {
   install_deps || log "WARN: some host tools missing; continuing to toolchain check"
   restore_base
   ensure_toolchain || exit 1
+  python3 linux/delta_r2.py "$SRC" "$WORK/kernel150/core/patches/extra/fingerprint" || exit 1
   python3 linux/shard.py plan "$OUT" "$SHARD_INDEX" "$NSHARDS" "$WORK/plan.json" || exit 1
   # An empty plan while ninja still has work means the partitioner is
   # broken; fail loudly instead of uploading an empty shard tarball.
@@ -635,6 +639,7 @@ run_merge() {
     log "ERROR: base leg $BASE_LEG reached MAX_LEG $MAX_LEG; stopping relay"
     exit 1
   fi
+  python3 linux/delta_r2.py "$SRC" "$WORK/kernel150/core/patches/extra/fingerprint" || exit 1
   local before
   before="$(remaining_edges)"
   log "remaining edges before merge: $before"
