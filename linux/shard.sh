@@ -13,9 +13,10 @@
 #          .ninja_deps, compile the tail itself, verify the remaining-edge
 #          reduction gate, then snapshot (state.json last) and dispatch
 #          the next production round. remaining=0 packages the tar.xz
-#          to kernel150-result-linux-r2 (old result release preserved).
-# r2 delta (deviceMemory/Intl/canvas) is injected into the restored
-# snapshot tree by linux/delta_r3.py in shard and merge roles.
+#          to kernel150-result-linux-r3 (old result releases preserved).
+# r3 delta (022 Intl + 023 deviceMemory/canvas + 024 canvas blend-line)
+# is injected into the restored pre-r2 snapshot tree by
+# linux/delta_r3.py in shard and merge roles.
 #
 # No docker: on x86_64 the wrapper's toolchain steps download prebuilt
 # clang/rust/sysroot (tools/clang/scripts/update.py, tools/rust/
