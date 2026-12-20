@@ -110,7 +110,8 @@ def main():
         if not patch_path.is_file():
             print(f"delta_r2: ERROR missing {patch_path}", file=sys.stderr)
             return 1
-        for rel, hunks in parse_patch(patch_path.read_text()):
+        for rel, hunks in parse_patch(
+                patch_path.read_text(encoding="utf-8")):
             if rel == "content/renderer/BUILD.gn":
                 print(f"delta_r2: skip {rel} (GN input, fresh builds only)")
                 continue
