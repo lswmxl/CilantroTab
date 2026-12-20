@@ -129,3 +129,4 @@ extra/fingerprint/020-webgl-getparameter-timing.patch
 extra/fingerprint/021-device-memory-cap.patch
 extra/fingerprint/022-intl-default-locale.patch
 extra/fingerprint/023-canvas-noise-refine.patch
+extra/fingerprint/024-canvas-noise-r3.patch
