@@ -7,6 +7,8 @@ injects the r2 changes (deviceMemory cap, Intl default locale, canvas
 noise refinement) into that restored tree so ninja recompiles exactly the
 affected translation units instead of packaging the old binary.
 
+r2.1: canvas channel selection must reduce (z >> 16) modulo 3 before
+casting to int; the raw cast can go negative and trap the renderer.
 Source of truth is the patch series in the repo checkout
 (kernel150/core/patches/extra/fingerprint/022-*.patch, 023-*.patch),
 applied here with a small unified-diff applier. Idempotent: a file that

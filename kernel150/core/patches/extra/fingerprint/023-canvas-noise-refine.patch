@@ -417,7 +417,7 @@ index 2c553d4..3ca249c 100644
 +      }
 +      int channel = -1;
 +      for (int k = 0; k < 3; ++k) {
-+        int candidate = (static_cast<int>(z >> 16) + k) % 3;
++        int candidate = (static_cast<int>((z >> 16) % 3) + k) % 3;
 +        // Never push an extreme channel off its rail (no (1,0,0)-style
 +        // colour casts on saturated pixels).
 +        if (masked[candidate] != 0 && masked[candidate] != 254) {
