@@ -129,3 +129,24 @@ jobs:
           path: setup-log.txt
           retention-days: 7
           if-no-files-found: ignore
+
+      - name: Publish failure log tail (unauthenticated-readable)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Job logs/artifacts need auth to download; release assets do
+          # not. Park the setup log tail on build-state-150-arm64 so the
+          # bench can diagnose without a token. A release holding only
+          # fail-*.txt has no state.json, so relay restore still reads
+          # it as "no committed snapshot" and starts fresh.
+          {
+            echo "run ${{ github.run_id }} sha ${{ github.sha }} setup failed"
+            echo "=== setup-log.txt (tail 400) ==="
+            tail -400 setup-log.txt 2>/dev/null || echo "(no setup log)"
+          } > "fail-arm-setup-${{ github.run_id }}.txt"
+          gh release view build-state-150-arm64 --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create build-state-150-arm64 --repo "${{ github.repository }}" \
+                 --title "build state (internal)" --notes "relay snapshot; delete after use" || true
+          gh release upload build-state-150-arm64 --repo "${{ github.repository }}" \
+            --clobber "fail-arm-setup-${{ github.run_id }}.txt" || true

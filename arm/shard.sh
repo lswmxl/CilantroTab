@@ -14,10 +14,10 @@ set -uo pipefail
 
 REPO="${GITHUB_REPOSITORY:?}"
 BASE_TAG="${BASE_TAG:-build-state-150-arm64}"
-OUT_TAG="${OUT_TAG:-build-state-150-arm64-arm64-shardtest}"
-SHARDS_TAG="build-state-150-arm64-arm64-shards"
+OUT_TAG="${OUT_TAG:-build-state-150-arm64-shardtest}"
+SHARDS_TAG="build-state-150-arm64-shards"
 RESULT_TAG="kernel150-result-arm64"
-RESULT_FILE="fingerprint-chromium-150.0.7871.186-arm64.zip"
+RESULT_FILE="fingerprint-chromium-150.0.7871.186-macos-arm64.zip"
 MODE="${MODE:-validate}"
 ROLE="${ROLE:?}"
 SHARD_INDEX="${SHARD_INDEX:-0}"

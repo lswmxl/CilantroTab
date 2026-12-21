@@ -13,7 +13,7 @@ set -uo pipefail
 REPO="${GITHUB_REPOSITORY:?}"
 STATE_TAG="build-state-150-arm64"
 RESULT_TAG="kernel150-result-arm64"
-RESULT_FILE="fingerprint-chromium-150.0.7871.186-arm64.zip"
+RESULT_FILE="fingerprint-chromium-150.0.7871.186-macos-arm64.zip"
 MAX_LEG=150
 ARCH="arm64"
 START_TS="$(date +%s)"

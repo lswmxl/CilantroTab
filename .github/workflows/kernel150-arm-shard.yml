@@ -148,6 +148,24 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+      - name: Publish failure log tail (unauthenticated-readable)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "run ${{ github.run_id }} sha ${{ github.sha }} shard ${{ matrix.shard }} failed"
+            echo "=== shard-log.txt (tail 300) ==="
+            tail -300 shard-log.txt 2>/dev/null || echo "(no shard log)"
+            echo "=== shard-ninja-log.txt (tail 200) ==="
+            tail -200 shard-ninja-log.txt 2>/dev/null || echo "(no ninja log)"
+          } > "fail-arm-shard-${{ matrix.shard }}-${{ github.run_id }}.txt"
+          gh release view build-state-150-arm64-shards --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create build-state-150-arm64-shards --repo "${{ github.repository }}" \
+                 --title "shard outputs (internal)" --notes "shard relay outputs; delete after use" || true
+          gh release upload build-state-150-arm64-shards --repo "${{ github.repository }}" \
+            --clobber "fail-arm-shard-${{ matrix.shard }}-${{ github.run_id }}.txt" || true
+
   merge:
     needs: shard
     if: ${{ !cancelled() }}
@@ -260,3 +278,19 @@ jobs:
             measure.json
           retention-days: 3
           if-no-files-found: ignore
+
+      - name: Publish failure log tail (unauthenticated-readable)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "run ${{ github.run_id }} sha ${{ github.sha }} merge failed"
+            echo "=== merge-log.txt (tail 400) ==="
+            tail -400 merge-log.txt 2>/dev/null || echo "(no merge log)"
+          } > "fail-arm-merge-${{ github.run_id }}.txt"
+          gh release view build-state-150-arm64-shards --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create build-state-150-arm64-shards --repo "${{ github.repository }}" \
+                 --title "shard outputs (internal)" --notes "shard relay outputs; delete after use" || true
+          gh release upload build-state-150-arm64-shards --repo "${{ github.repository }}" \
+            --clobber "fail-arm-merge-${{ github.run_id }}.txt" || true
