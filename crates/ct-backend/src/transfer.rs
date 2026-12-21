@@ -27,7 +27,7 @@ const EXCLUDE_DIRS: [&str; 7] = [
     "BrowserMetrics",
 ];
 const EXCLUDE_FILES: [&str; 4] = ["SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"];
-const CONFIG_DROP: [&str; 7] = [
+const CONFIG_DROP: [&str; 8] = [
     "id",
     "proxy_port",
     "last_opened",
@@ -35,6 +35,7 @@ const CONFIG_DROP: [&str; 7] = [
     "cdp_port",
     "persona",
     "health",
+    "saved_tabs",
 ];
 
 type TErr = (u16, String);

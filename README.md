@@ -20,6 +20,11 @@ A local multi-environment fingerprint browser client with **native support for m
 - **Environment management** — batch open/delete, groups and tags picked from searchable dropdowns (tags carry colors), favorites; environments export to `.cttap` packages (config-only or full migration with login state) and import on another machine — exit probe results travel with the package, so the new machine does not need to re-measure
 - **Updates** — the app, kernel and sing-box check official GitHub Releases only, notify-only, never forced. Kernel updates follow our own manifest and no longer prompt for the upstream build; manually downloading and importing any kernel version still works
 
+Kernel downloads (manual import of any version is unrestricted):
+- Patched 150 (recommended): fixes Canvas crash and noise → [CilantroTab-Kernel](https://github.com/CilantroPU/CilantroTab-Kernel/releases/tag/150.0.7871.186)
+- Upstream 148: original stable build by adryfish, manual import supported → [148.0.7778.215](https://github.com/adryfish/fingerprint-chromium/releases/tag/148.0.7778.215)
+- Upstream 150: original build has a Canvas crash; not recommended, for testing only → [150.0.7871.186](https://github.com/adryfish/fingerprint-chromium/releases/tag/150.0.7871.186)
+
 </details>
 
 <details>

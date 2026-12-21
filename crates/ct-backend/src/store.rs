@@ -192,6 +192,7 @@ fn defaults() -> Map<String, Value> {
     ins("tz_follow", json!(true));
     ins("cdp_enabled", json!(false));
     ins("cdp_port", json!(0));
+    ins("saved_tabs", json!([]));
     ins("persona", Value::Null);
     ins("health", Value::Null);
     m
@@ -611,6 +612,24 @@ pub fn validate_tap(data: &Map<String, Value>) -> Result<Value, (u16, String)> {
         let v = truthy(&get(&tap, k));
         tap.insert(k.into(), json!(v));
     }
+    // saved_tabs：标签页快照（关窗恢复用），只留可恢复 scheme、上限 20 条
+    let saved_tabs: Vec<Value> = match get(&tap, "saved_tabs") {
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(|u| u.trim().to_string())
+            .filter(|u| {
+                u.len() <= 2048
+                    && (u.starts_with("http://")
+                        || u.starts_with("https://")
+                        || u.starts_with("file://"))
+            })
+            .take(20)
+            .map(Value::String)
+            .collect(),
+        _ => Vec::new(),
+    };
+    tap.insert("saved_tabs".into(), Value::Array(saved_tabs));
     // persona：只认标准形状，规范化
     let p = get(&tap, "persona");
     if let Some(po) = p.as_object() {

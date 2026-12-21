@@ -55,8 +55,18 @@ pub fn build_args(
         "--disable-session-crashed-bubble".into(),
         "--disable-crashpad".into(),
         "--disable-crash-reporter".into(),
-        "--restore-last-session".into(),
     ];
+    // 有标签页快照时按快照恢复（见 monitor），不再叠 --restore-last-session
+    // 免得重复开页；无快照走 Chromium 自身会话恢复。
+    let saved_tabs = restorable_tabs(tap);
+    if saved_tabs.is_empty() {
+        args.push("--restore-last-session".into());
+    }
+    // macOS 点红点只关窗口不退进程：关后台模式辅助退出，
+    // 真正收尾靠 monitor 盯页面 target 消失后收进程。
+    if cfg!(target_os = "macos") {
+        args.push("--disable-background-mode".into());
+    }
     if tap.get("gpu_accel").and_then(|v| v.as_str()) != Some("on") {
         args.push("--disable-gpu".into());
         args.push("--enable-unsafe-swiftshader".into());
@@ -131,7 +141,54 @@ pub fn build_args(
     if !extra.is_empty() {
         args.extend(shlex_split(&extra, !cfg!(windows)));
     }
+    args.extend(saved_tabs);
     Ok(args)
+}
+
+/// 可恢复的标签页 URL：只留 http/https/file，上限 20 条。
+fn restorable_tabs(tap: &Map<String, Value>) -> Vec<String> {
+    match tap.get("saved_tabs") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(|u| u.trim().to_string())
+            .filter(|u| {
+                u.len() <= 2048
+                    && (u.starts_with("http://")
+                        || u.starts_with("https://")
+                        || u.starts_with("file://"))
+            })
+            .take(20)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 从 /json/list 目标里抽标签页快照；exclude_prefix 为自检页地址前缀，不入快照。
+fn tabs_from_targets(targets: &Value, exclude_prefix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = targets.as_array() {
+        for t in arr {
+            if t.get("type").and_then(|v| v.as_str()) != Some("page") {
+                continue;
+            }
+            let url = str_or(t.get("url").unwrap_or(&Value::Null), "");
+            if !exclude_prefix.is_empty() && url.starts_with(exclude_prefix) {
+                continue;
+            }
+            if url.len() <= 2048
+                && (url.starts_with("http://")
+                    || url.starts_with("https://")
+                    || url.starts_with("file://"))
+            {
+                out.push(url);
+            }
+            if out.len() >= 20 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn accept_chain(lang: &str) -> String {
@@ -199,6 +256,12 @@ pub fn apply_launch_prefs(tap_id: &str, tap: &Map<String, Value>) {
                 changed = true;
             }
         }
+        // 关后台模式：关最后一个窗口即退进程（macOS 红点收尾辅助）
+        let bg = json!({"enabled": false});
+        if prefs.get("background_mode") != Some(&bg) {
+            prefs.insert("background_mode".into(), bg);
+            changed = true;
+        }
         let lang = str_or(tap.get("language").unwrap_or(&Value::Null), "")
             .trim()
             .to_string();
@@ -244,6 +307,11 @@ struct State {
     procs: HashMap<String, std::process::Child>,
     started: HashMap<String, i64>,
     cdp: HashMap<String, CdpInfo>,
+    /// 内部调试口（绑 127.0.0.1、随机口、不对外暴露）：盯页面 target
+    /// 做关窗收尾与标签页快照，与用户 CDP 开关独立；用户开 CDP 时共用其口。
+    internal_port: HashMap<String, u16>,
+    gen: HashMap<String, u64>,
+    next_gen: u64,
 }
 
 pub struct Launcher {
@@ -264,6 +332,9 @@ impl Launcher {
                 procs: HashMap::new(),
                 started: HashMap::new(),
                 cdp: HashMap::new(),
+                internal_port: HashMap::new(),
+                gen: HashMap::new(),
+                next_gen: 0,
             }),
             op_lock: Mutex::new(()),
         }
@@ -278,6 +349,8 @@ impl Launcher {
             st.procs.remove(tap_id);
             st.started.remove(tap_id);
             st.cdp.remove(tap_id);
+            st.internal_port.remove(tap_id);
+            st.gen.remove(tap_id);
             self.proxy.stop(tap_id);
         }
     }
@@ -384,9 +457,12 @@ impl Launcher {
         } else {
             None
         };
-        let debug_port = cdp_port.or(inject_port);
-        if let Some(dp) = debug_port {
-            args.push(format!("--remote-debugging-port={}", dp));
+        // 内部调试口常开（关窗收尾/标签页快照靠它）：绑 127.0.0.1、
+        // 随机口、地址不进 API/UI；仅用户显式开 CDP 时才放行跨源 ws。
+        let debug_port = cdp_port.or(inject_port).unwrap_or_else(cdp::free_port);
+        args.push(format!("--remote-debugging-port={}", debug_port));
+        args.push("--remote-debugging-address=127.0.0.1".into());
+        if cdp_port.is_some() {
             args.push("--remote-allow-origins=*".into());
         }
         let log = std::fs::OpenOptions::new()
@@ -434,7 +510,81 @@ impl Launcher {
             let pending2 = pending.clone();
             std::thread::spawn(move || inject_cookies(ip, &pending2));
         }
+        let gen = {
+            let mut st = self.state.lock().unwrap();
+            st.next_gen += 1;
+            let g = st.next_gen;
+            st.gen.insert(tap_id.to_string(), g);
+            st.internal_port.insert(tap_id.to_string(), debug_port);
+            g
+        };
+        {
+            let me = self.clone();
+            let tid = tap_id.to_string();
+            std::thread::spawn(move || me.monitor(&tid, debug_port, gen));
+        }
         Ok(self.runtime(tap_id))
+    }
+
+    fn gen_current(&self, tap_id: &str, gen: u64) -> bool {
+        let st = self.state.lock().unwrap();
+        st.gen.get(tap_id) == Some(&gen)
+    }
+
+    /// 盯页面 target：周期快照标签页；最后一个页面消失（关窗口/关完
+    /// 标签页）后收进程走正常 stop（sing-box 随停），状态变停止。
+    /// 快照只在非空时写：关窗瞬间不把快照清掉，下次启动按它恢复。
+    fn monitor(self: &Arc<Self>, tap_id: &str, port: u16, gen: u64) {
+        let mut had_pages = false;
+        let mut empty_streak = 0u32;
+        let mut last_saved: Vec<String> = store::get_tap(tap_id)
+            .and_then(|t| t.as_object().map(|o| restorable_tabs(o)))
+            .unwrap_or_default();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if !self.gen_current(tap_id, gen) || !self.is_running(tap_id) {
+                return;
+            }
+            let targets = match cdp::http_get_json_local(
+                port,
+                "/json/list",
+                std::time::Duration::from_secs(2),
+            ) {
+                Some(v) => v,
+                None => continue, // 调试口暂未就绪/瞬时失败，不误杀
+            };
+            let page_count = targets
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
+                        .count()
+                })
+                .unwrap_or(0);
+            if page_count > 0 {
+                had_pages = true;
+                empty_streak = 0;
+                let tabs = tabs_from_targets(&targets, &self.ui_base);
+                if !tabs.is_empty() && tabs != last_saved {
+                    let mut patch = Map::new();
+                    patch.insert(
+                        "saved_tabs".into(),
+                        Value::Array(tabs.iter().cloned().map(Value::String).collect()),
+                    );
+                    if store::update_tap(tap_id, &patch).is_ok() {
+                        last_saved = tabs;
+                    }
+                }
+            } else {
+                // 见过页面后空 2 秒即关窗收尾；从未见过页面（开窗极快
+                // 关掉/启动异常）空满 10 秒也收，避免残留进程挂运行中。
+                empty_streak += 1;
+                if empty_streak >= if had_pages { 2 } else { 10 } {
+                    self.stop(tap_id);
+                    return;
+                }
+            }
+        }
     }
 
     fn fetch_ws(&self, tap_id: &str, port: u16) {
@@ -464,10 +614,35 @@ impl Launcher {
     }
 
     fn stop_inner(&self, tap_id: &str) -> Value {
+        // 停前抓最后一份标签页快照（手动停止同样保留，下次启动恢复）；
+        // 关窗触发的 stop 此时页面已消失、快照为空，不覆盖旧快照。
+        let internal = {
+            let st = self.state.lock().unwrap();
+            st.internal_port.get(tap_id).copied()
+        };
+        if let Some(port) = internal {
+            if let Some(targets) = cdp::http_get_json_local(
+                port,
+                "/json/list",
+                std::time::Duration::from_secs(2),
+            ) {
+                let tabs = tabs_from_targets(&targets, &self.ui_base);
+                if !tabs.is_empty() {
+                    let mut patch = Map::new();
+                    patch.insert(
+                        "saved_tabs".into(),
+                        Value::Array(tabs.into_iter().map(Value::String).collect()),
+                    );
+                    let _ = store::update_tap(tap_id, &patch);
+                }
+            }
+        }
         let proc = {
             let mut st = self.state.lock().unwrap();
             st.started.remove(tap_id);
             st.cdp.remove(tap_id);
+            st.internal_port.remove(tap_id);
+            st.gen.remove(tap_id);
             st.procs.remove(tap_id)
         };
         if let Some(mut p) = proc {
@@ -535,6 +710,46 @@ fn inject_cookies(port: u16, pending: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_from_targets_filters_pages_and_selfcheck() {
+        let targets = json!([
+            {"type": "page", "url": "https://example.com/a"},
+            {"type": "page", "url": "http://127.0.0.1:60606/ip/tap-01"},
+            {"type": "page", "url": "chrome://newtab/"},
+            {"type": "page", "url": "about:blank"},
+            {"type": "service_worker", "url": "https://example.com/sw.js"},
+            {"type": "page", "url": "https://example.org/b"},
+        ]);
+        assert_eq!(
+            tabs_from_targets(&targets, "http://127.0.0.1:60606"),
+            vec!["https://example.com/a", "https://example.org/b"]
+        );
+    }
+
+    #[test]
+    fn build_args_restores_saved_tabs_without_session_flag() {
+        let mut tap = Map::new();
+        tap.insert("id".into(), json!("tap-01"));
+        tap.insert("seed".into(), json!(12345678));
+        tap.insert("platform".into(), json!("macos"));
+        tap.insert("language".into(), json!("en-US"));
+        tap.insert("timezone".into(), json!("UTC"));
+        tap.insert(
+            "saved_tabs".into(),
+            json!(["https://example.com/a", "https://example.org/b"]),
+        );
+        let args = build_args(&tap, "chrome", None).unwrap();
+        assert!(!args.iter().any(|a| a == "--restore-last-session"));
+        assert_eq!(
+            &args[args.len() - 2..],
+            ["https://example.com/a", "https://example.org/b"]
+        );
+        // 无快照走会话恢复
+        tap.insert("saved_tabs".into(), json!([]));
+        let args = build_args(&tap, "chrome", None).unwrap();
+        assert!(args.iter().any(|a| a == "--restore-last-session"));
+    }
 
     #[test]
     fn sync_intl_prefs_writes_app_locale() {

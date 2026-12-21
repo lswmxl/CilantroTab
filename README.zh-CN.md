@@ -20,6 +20,11 @@
 - **环境管理**：批量打开 / 删除、分组与标签下拉点选（标签带颜色）、收藏；环境可导出为 `.cttap` 包（配置或含登录态的完整迁移）在另一台机器导入，出口检测结果随包迁移、新机器免重测
 - **更新**：客户端、内核与 sing-box 只查官方 GitHub Releases，只提示、不强更；内核更新走自家清单，不再提示上游原版，手动下载导入任意版本不受影响
 
+内核下载（手动导入任意版本不受限制）：
+- 补丁版 150（推荐）：修复 Canvas 崩溃与噪声 → [CilantroTab-Kernel](https://github.com/CilantroPU/CilantroTab-Kernel/releases/tag/150.0.7871.186)
+- 上游 148：adryfish 原版稳定版，可手动导入 → [148.0.7778.215](https://github.com/adryfish/fingerprint-chromium/releases/tag/148.0.7778.215)
+- 上游 150：原版有 Canvas 崩溃，不推荐，仅供自行测试 → [150.0.7871.186](https://github.com/adryfish/fingerprint-chromium/releases/tag/150.0.7871.186)
+
 </details>
 
 <details>
