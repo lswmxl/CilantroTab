@@ -1,1 +1,1 @@
-arm64 setup leg retrigger 2026-12-21 r8 (r7 queued-cancelled after 15min, no runner, no steps; dc682ed fail-fast fix unchanged)
+arm64 setup leg retrigger 2026-12-22 r9 (r8 setup failed: runner python3.15 vs gsutil<=3.14; pin setup-python 3.13 in setup+shard workflows)

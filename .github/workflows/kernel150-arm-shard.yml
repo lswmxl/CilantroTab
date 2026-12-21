@@ -41,6 +41,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Runner default python3 is 3.15 (Homebrew); gsutil (gclient sync
+      # DownloadGoogleStorage) only supports 3.9-3.14 and setup dies there
+      # (run 50829753139). Pin 3.13 first in PATH for the whole job.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
       - name: Runner info
         run: |
           df -h /
@@ -173,6 +180,13 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+
+      # Runner default python3 is 3.15 (Homebrew); gsutil (gclient sync
+      # DownloadGoogleStorage) only supports 3.9-3.14 and setup dies there
+      # (run 50829753139). Pin 3.13 first in PATH for the whole job.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
 
       - name: Runner info
         run: |
