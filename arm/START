@@ -1,1 +1,1 @@
-arm64 setup leg retrigger 2026-12-22 r24 (r23 setup failed: 024 base_rendering 1/2 hunks still failed on BSD patch despite exact context/line numbers; leading-plus hunks in 024/025 given leading context, bench patch clean)
+arm64 setup leg retrigger 2026-12-22 r25 (r24 queued-cancelled 15min, no runner/steps; leading-context fix 019e6e4 still unexercised)
