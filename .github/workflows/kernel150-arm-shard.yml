@@ -1,0 +1,262 @@
+name: kernel150-arm-shard
+
+# 4-way parallel sharding for the kernel150 arm64 build. Each shard restores
+# the same snapshot (build-state-150-arm64), compiles a disjoint slice of
+# remaining .o edges (balanced by source size), uploads changed files; the
+# merge job overlays them, merges .ninja_log/.ninja_deps (skipping
+# empty/missing), spends its budget on chrome/chromedriver tail edges,
+# gates on remaining-edge reduction >= 50, snapshots and triggers the next
+# round. Final round packages kernel150-result-arm64. See arm/shard.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "validate (test tag) or production"
+        type: string
+        default: production
+      base_tag:
+        type: string
+        default: build-state-150-arm64
+      out_tag:
+        type: string
+        default: build-state-150-arm64
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: kernel150-arm-shard
+  cancel-in-progress: false
+
+jobs:
+  shard:
+    runs-on: macos-15
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner info
+        run: |
+          df -h /
+          sw_vers
+          uname -m
+          xcodebuild -version || true
+          sysctl -n machdep.cpu.brand_string || true
+          sysctl -n hw.memsize || true
+
+      - name: Free disk space
+        timeout-minutes: 25
+        run: |
+          avail=$(df -g / | awk 'NR==2 {print $4}')
+          echo "free space before cleanup: ${avail} GB"
+          if [ "$avail" -lt 70 ]; then
+            (
+              for x in /Applications/Xcode_*.app; do
+                cur="$(xcode-select -p | sed 's#/Contents/Developer##')"
+                if [ "$x" != "$cur" ]; then sudo rm -rf "$x" || true; fi
+              done
+              sudo rm -rf /Library/Developer/CoreSimulator || true
+              rm -rf ~/Library/Developer/CoreSimulator || true
+            ) &
+            cleanup_pid=$!
+            for i in $(seq 1 60); do
+              kill -0 "$cleanup_pid" 2>/dev/null || break
+              sleep 15
+            done
+            if kill -0 "$cleanup_pid" 2>/dev/null; then
+              echo "WARN: cleanup exceeded 15 min; killing and proceeding"
+              sudo pkill -9 -f "rm -rf /Applications/Xcode" || true
+              kill -9 "$cleanup_pid" 2>/dev/null || true
+            fi
+            wait "$cleanup_pid" 2>/dev/null || true
+          fi
+          df -h /
+
+      - name: Fetch build repos
+        run: |
+          for attempt in 1 2 3 4 5; do
+            git clone --depth 1 --branch 150.0.7871.46-1.1 \
+              https://github.com/ungoogled-software/ungoogled-chromium-macos.git ucm && break
+            echo "WARN: clone ucm failed (attempt $attempt); retrying"; rm -rf ucm; sleep 30
+          done
+          test -d ucm
+          # patched core (ungoogled 150.0.7871.186-1 + fingerprint dual-rule
+          # patches incl. 021-024) ships in this repo under kernel150/core
+          rm -rf ucm/ungoogled-chromium
+          cp -r kernel150/core ucm/ungoogled-chromium
+          cat ucm/ungoogled-chromium/chromium_version.txt
+          ls ucm/ungoogled-chromium/patches/extra/fingerprint/
+
+      - name: Install prerequisites
+        timeout-minutes: 30
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          # binary-first: runner tools, then official binaries, brew bottles last
+          if ! command -v node >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/node.tar.gz https://nodejs.org/dist/v22.14.0/node-v22.14.0-darwin-arm64.tar.gz
+            sudo tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1
+          fi
+          if ! command -v ninja >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/ninja.zip https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip
+            sudo unzip -o /tmp/ninja.zip -d /usr/local/bin
+          fi
+          for pkg in zstd esbuild typescript coreutils; do
+            command -v "$pkg" >/dev/null 2>&1 && continue
+            brew list --formula "$pkg" >/dev/null 2>&1 && continue
+            brew install --force-bottle "$pkg" || echo "WARN: brew bottle install $pkg failed"
+          done
+          command -v esbuild >/dev/null 2>&1 || npm install -g esbuild || true
+          command -v tsc >/dev/null 2>&1 || npm install -g typescript || true
+          python3 -m pip install --user PySocks httplib2 2>/dev/null \
+            || python3 -m pip install --user --break-system-packages PySocks httplib2 || true
+          sudo mkdir -p /opt/homebrew/bin
+          sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild || true
+          xcodebuild -downloadComponent MetalToolchain || echo "WARN: Metal toolchain download failed"
+          which python3; python3 --version; which ninja; ninja --version
+          which node; node --version; which zstd; zstd --version
+          command -v ninja >/dev/null && command -v node >/dev/null && command -v zstd >/dev/null
+
+      - name: Shard compile
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ROLE: shard
+          SHARD_INDEX: ${{ matrix.shard }}
+          MODE: ${{ inputs.mode || 'production' }}
+          BASE_TAG: ${{ inputs.base_tag || 'build-state-150-arm64' }}
+          OUT_TAG: ${{ inputs.out_tag || 'build-state-150-arm64' }}
+          ROUND_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          bash arm/shard.sh 2>&1 | tee shard-log.txt
+
+      - name: Upload shard log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel150-arm-shard-log-${{ matrix.shard }}
+          path: |
+            shard-log.txt
+            shard-ninja-log.txt
+            plan.json
+            shard-result.json
+          retention-days: 3
+          if-no-files-found: ignore
+
+  merge:
+    needs: shard
+    if: ${{ !cancelled() }}
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner info
+        run: |
+          df -h /
+          sw_vers
+          uname -m
+          xcodebuild -version || true
+          sysctl -n machdep.cpu.brand_string || true
+          sysctl -n hw.memsize || true
+
+      - name: Free disk space
+        timeout-minutes: 25
+        run: |
+          avail=$(df -g / | awk 'NR==2 {print $4}')
+          echo "free space before cleanup: ${avail} GB"
+          if [ "$avail" -lt 70 ]; then
+            (
+              for x in /Applications/Xcode_*.app; do
+                cur="$(xcode-select -p | sed 's#/Contents/Developer##')"
+                if [ "$x" != "$cur" ]; then sudo rm -rf "$x" || true; fi
+              done
+              sudo rm -rf /Library/Developer/CoreSimulator || true
+              rm -rf ~/Library/Developer/CoreSimulator || true
+            ) &
+            cleanup_pid=$!
+            for i in $(seq 1 60); do
+              kill -0 "$cleanup_pid" 2>/dev/null || break
+              sleep 15
+            done
+            if kill -0 "$cleanup_pid" 2>/dev/null; then
+              echo "WARN: cleanup exceeded 15 min; killing and proceeding"
+              sudo pkill -9 -f "rm -rf /Applications/Xcode" || true
+              kill -9 "$cleanup_pid" 2>/dev/null || true
+            fi
+            wait "$cleanup_pid" 2>/dev/null || true
+          fi
+          df -h /
+
+      - name: Fetch build repos
+        run: |
+          for attempt in 1 2 3 4 5; do
+            git clone --depth 1 --branch 150.0.7871.46-1.1 \
+              https://github.com/ungoogled-software/ungoogled-chromium-macos.git ucm && break
+            echo "WARN: clone ucm failed (attempt $attempt); retrying"; rm -rf ucm; sleep 30
+          done
+          test -d ucm
+          # patched core (ungoogled 150.0.7871.186-1 + fingerprint dual-rule
+          # patches incl. 021-024) ships in this repo under kernel150/core
+          rm -rf ucm/ungoogled-chromium
+          cp -r kernel150/core ucm/ungoogled-chromium
+          cat ucm/ungoogled-chromium/chromium_version.txt
+          ls ucm/ungoogled-chromium/patches/extra/fingerprint/
+
+      - name: Install prerequisites
+        timeout-minutes: 30
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          # binary-first: runner tools, then official binaries, brew bottles last
+          if ! command -v node >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/node.tar.gz https://nodejs.org/dist/v22.14.0/node-v22.14.0-darwin-arm64.tar.gz
+            sudo tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1
+          fi
+          if ! command -v ninja >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/ninja.zip https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip
+            sudo unzip -o /tmp/ninja.zip -d /usr/local/bin
+          fi
+          for pkg in zstd esbuild typescript coreutils; do
+            command -v "$pkg" >/dev/null 2>&1 && continue
+            brew list --formula "$pkg" >/dev/null 2>&1 && continue
+            brew install --force-bottle "$pkg" || echo "WARN: brew bottle install $pkg failed"
+          done
+          command -v esbuild >/dev/null 2>&1 || npm install -g esbuild || true
+          command -v tsc >/dev/null 2>&1 || npm install -g typescript || true
+          python3 -m pip install --user PySocks httplib2 2>/dev/null \
+            || python3 -m pip install --user --break-system-packages PySocks httplib2 || true
+          sudo mkdir -p /opt/homebrew/bin
+          sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild || true
+          xcodebuild -downloadComponent MetalToolchain || echo "WARN: Metal toolchain download failed"
+          which python3; python3 --version; which ninja; ninja --version
+          which node; node --version; which zstd; zstd --version
+          command -v ninja >/dev/null && command -v node >/dev/null && command -v zstd >/dev/null
+
+      - name: Shard merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ROLE: merge
+          MODE: ${{ inputs.mode || 'production' }}
+          BASE_TAG: ${{ inputs.base_tag || 'build-state-150-arm64' }}
+          OUT_TAG: ${{ inputs.out_tag || 'build-state-150-arm64' }}
+          ROUND_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          bash arm/shard.sh 2>&1 | tee merge-log.txt
+
+      - name: Upload merge log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel150-arm-shard-merge-log
+          path: |
+            merge-log.txt
+            merge-result.json
+            measure.json
+          retention-days: 3
+          if-no-files-found: ignore
