@@ -1,1 +1,1 @@
-arm64 setup leg retrigger 2026-12-22 r12 (r9-r11 queued-cancelled on macos-15; switch setup+shard to macos-26 arm64 pool)
+arm64 setup leg retrigger 2026-12-22 r13 (r12 queued-cancelled on macos-26 too; immediate retrigger, no idle)
