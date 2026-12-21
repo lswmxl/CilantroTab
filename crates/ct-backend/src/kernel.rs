@@ -30,10 +30,15 @@ pub fn validate_manifest(m: &Value) -> bool {
 /// 远程内核清单：公开仓 main 上的 resources/kernel.json。
 /// 内核单独发版时只更新该文件，客户端下次启动/检查即拿到新清单；
 /// 拉取失败或清单不合法时用内置清单兜底。
-pub const REMOTE_MANIFEST_URL: &str =
-    "https://raw.githubusercontent.com/CilantroPU/CilantroTab/main/resources/kernel.json";
+// Personal Intel test build: bundled manifest is authoritative (the
+// public remote manifest still carries a pending macos-x64 entry and
+// would override the filled-in personal entry below).
+pub const REMOTE_MANIFEST_URL: &str = "";
 
 pub fn fetch_remote_manifest() -> Option<Value> {
+    if REMOTE_MANIFEST_URL.is_empty() {
+        return None;
+    }
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -172,6 +177,9 @@ fn entry_downloadable(entry: &Value) -> bool {
 
 /// 当前生效清单：数据目录有合法 kernel-remote.json 用它，否则内置清单。
 pub fn active_manifest() -> Value {
+    if REMOTE_MANIFEST_URL.is_empty() {
+        return load_builtin_manifest();
+    }
     let f = paths::app_home().join("kernel-remote.json");
     if f.is_file() {
         if let Some(m) = read_json(&f) {

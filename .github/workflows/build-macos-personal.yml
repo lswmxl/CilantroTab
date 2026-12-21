@@ -1,0 +1,96 @@
+name: build-macos-personal
+
+# Intel personal test build: main client + filled macos-x64 kernel
+# manifest (r4 kernel). Publishes the .app zip to intel-app-personal.
+on:
+  push:
+    branches: [intel-personal-r4]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-macos-personal
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Tauri CLI
+        run: npm i -g "@tauri-apps/cli@2.13.1"
+
+      - name: Tauri build
+        working-directory: crates/ct-app
+        run: |
+          set -o pipefail
+          tauri build 2>&1 | tee "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Verify bundle and package zip
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "import json; print(json.load(open('crates/ct-app/tauri.conf.json'))['version'])")
+          app=$(ls -d target/release/bundle/macos/*.app crates/ct-app/target/release/bundle/macos/*.app 2>/dev/null | head -n 1)
+          test -d "$app"
+          res="$app/Contents/Resources"
+          for f in kernel.json persona_catalog.json persona_catalog_150.json web/index.html web/app.js; do
+            test -f "$res/$f" || { echo "missing bundle resource: $res/$f" >&2; exit 1; }
+          done
+          python3 - "$res/kernel.json" << 'PYEOF'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          e = m["platforms"]["macos-x64"]
+          assert not e.get("pending") and len(e["sha256"]) == 64 and e["size"] > 0, e
+          print("macos-x64 kernel entry:", e["file"], e["size"])
+          PYEOF
+          exe_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          exe="$app/Contents/MacOS/$exe_name"
+          test -x "$exe"
+          file "$exe" | grep -q x86_64
+          min_os=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
+          echo "LSMinimumSystemVersion: $min_os"
+          mkdir -p artifacts
+          ditto -c -k --keepParent "$app" "artifacts/CilantroTab-v${version}-macos-intel-personal.zip"
+          ls -la artifacts
+          shasum -a 256 artifacts/*.zip | tee artifacts/SHA256SUMS.txt
+
+      - name: Publish to intel-app-personal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view intel-app-personal --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create intel-app-personal --repo "${{ github.repository }}" \
+                 --title "Intel personal build" --notes "Personal Intel macOS test build. Delete after download."
+          gh release upload intel-app-personal --repo "${{ github.repository }}" \
+            --clobber artifacts/*.zip artifacts/SHA256SUMS.txt
+
+      - name: Publish failure log tail (unauthenticated-readable)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "run ${{ github.run_id }} sha ${{ github.sha }} personal build failed"
+            tail -400 build-log.txt 2>/dev/null || echo "(no build log)"
+          } > "fail-intel-personal-${{ github.run_id }}.txt"
+          gh release view intel-app-personal --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create intel-app-personal --repo "${{ github.repository }}" \
+                 --title "Intel personal build" --notes "Personal Intel macOS test build." || true
+          gh release upload intel-app-personal --repo "${{ github.repository }}" \
+            --clobber "fail-intel-personal-${{ github.run_id }}.txt" || true
