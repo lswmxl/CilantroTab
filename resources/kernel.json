@@ -7,15 +7,15 @@
  "sources": [
   {
    "name": "GitHub 直连",
-   "url": "https://github.com/CilantroPU/CilantroTab-Kernel/releases/download/150.0.7871.186/{file}"
+   "url": "https://github.com/lswmxl/CilantroTab/releases/download/kernel150-result-r3/{file}"
   },
   {
    "name": "公共镜像 gh-proxy",
-   "url": "https://gh-proxy.com/https://github.com/CilantroPU/CilantroTab-Kernel/releases/download/150.0.7871.186/{file}"
+   "url": "https://gh-proxy.com/https://github.com/lswmxl/CilantroTab/releases/download/kernel150-result-r3/{file}"
   },
   {
    "name": "公共镜像 ghfast",
-   "url": "https://ghfast.top/https://github.com/CilantroPU/CilantroTab-Kernel/releases/download/150.0.7871.186/{file}"
+   "url": "https://ghfast.top/https://github.com/lswmxl/CilantroTab/releases/download/kernel150-result-r3/{file}"
   }
  ],
  "version": "150.0.7871.186",
@@ -37,12 +37,11 @@
    "pending": true
   },
   "macos-x64": {
-   "file": "fingerprint-chromium-150.0.7871.186-macos-x64.zip",
-   "sha256": "",
-   "size": 0,
+   "file": "fingerprint-chromium-150.0.7871.186-x86_64.zip",
+   "sha256": "5faf8e0ddf62b3e88a7ecc9421b5eb62891dabe5a3d4cfee0a32ca266dbb8fdd",
+   "size": 170366245,
    "exe_name": "Chromium",
-   "kind": "zip",
-   "pending": true
+   "kind": "zip"
   },
   "linux": {
    "file": "fingerprint-chromium-150.0.7871.186-linux-x64.tar.xz",
