@@ -259,10 +259,27 @@ PYEOF
   cleanup_old_parts "$parts_dir/state.json" || true
 }
 
+trigger_shards() {
+  # Dispatch must not fail silently: run #25 setup succeeded and snapshotted
+  # but no shard run appeared (no set -e, gh error swallowed). Retry, then
+  # fail the leg so the break is visible.
+  local i
+  for i in 1 2 3 4 5; do
+    if gh workflow run kernel150-arm-shard.yml --repo "$REPO" --ref kernel150-arm \
+        -f mode=production -f base_tag=build-state-150-arm64 -f out_tag=build-state-150-arm64; then
+      log "shard dispatch accepted (attempt $i)"
+      return 0
+    fi
+    log "shard dispatch attempt $i failed; retrying in 30s"
+    sleep 30
+  done
+  log "ERROR: shard dispatch failed after 5 attempts"
+  return 1
+}
+
 trigger_next_leg() {
   log "triggering shard production after leg $LEG..."
-  gh workflow run kernel150-arm-shard.yml --repo "$REPO" --ref kernel150-arm \
-    -f mode=production -f base_tag=build-state-150-arm64 -f out_tag=build-state-150-arm64
+  trigger_shards
 }
 
 # Repair toolchain symlinks that may dangle (see greadlink note above) and
@@ -513,10 +530,15 @@ if ! ensure_toolchain; then
 fi
 
 if [ "${SETUP_ONLY:-0}" = "1" ]; then
-  save_state "setup-done" || { log "snapshot FAILED"; exit 1; }
+  if [ "$RESTORED" = "1" ] && [ -f "$WORK/ucm/build/.setup-done" ]; then
+    # Snapshot already holds the setup tree (retrigger after a lost shard
+    # dispatch): do not re-upload ~6GB, just dispatch the shards.
+    log "restored setup snapshot; skipping re-snapshot"
+  else
+    save_state "setup-done" || { log "snapshot FAILED"; exit 1; }
+  fi
   log "triggering 4-way shard production"
-  gh workflow run kernel150-arm-shard.yml --repo "$REPO" --ref kernel150-arm \
-    -f mode=production -f base_tag=build-state-150-arm64 -f out_tag=build-state-150-arm64
+  trigger_shards || exit 1
   log "setup leg done; shards triggered"
   exit 0
 fi
@@ -533,7 +555,7 @@ case "$RESULT" in
     ;;
   partial)
     save_state "$PROG" || { log "snapshot FAILED"; exit 1; }
-    trigger_next_leg
+    trigger_next_leg || exit 1
     log "leg $LEG done; next leg triggered"
     ;;
   failed)

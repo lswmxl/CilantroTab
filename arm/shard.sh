@@ -491,8 +491,18 @@ PYEOF
   save_snapshot $((BASE_LEG + 1)) "shard-merge remaining $after" || { log "snapshot FAILED"; exit 1; }
   if [ "$MODE" = "production" ]; then
     log "triggering next shard round"
-    gh workflow run kernel150-arm-shard.yml --repo "$REPO" --ref kernel150-arm \
-      -f mode=production -f base_tag="$BASE_TAG" -f out_tag="$OUT_TAG"
+    # Retry + hard-fail: a silently swallowed dispatch error breaks the
+    # chain with a green run (setup run #25, 2026-12-22).
+    local i dispatched=0
+    for i in 1 2 3 4 5; do
+      if gh workflow run kernel150-arm-shard.yml --repo "$REPO" --ref kernel150-arm \
+          -f mode=production -f base_tag="$BASE_TAG" -f out_tag="$OUT_TAG"; then
+        dispatched=1; break
+      fi
+      log "next-round dispatch attempt $i failed; retrying in 30s"
+      sleep 30
+    done
+    [ "$dispatched" = "1" ] || { log "ERROR: next-round dispatch failed after 5 attempts"; exit 1; }
   fi
   log "merge done"
 }

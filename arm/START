@@ -1,1 +1,1 @@
-arm64 setup leg retrigger 2026-12-22 r25 (r24 queued-cancelled 15min, no runner/steps; leading-context fix 019e6e4 still unexercised)
+arm64 setup leg retrigger 2026-12-22 r26 (r25 setup succeeded + snapshot saved, shard dispatch silently lost; dispatch now retries/hard-fails, restored snapshot skips re-upload)
