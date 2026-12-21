@@ -1,0 +1,360 @@
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+@@ -5,21 +5,32 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
+                                                    const SkImageInfo& info,
+                                                    int origin_x,
+                                                    int origin_y) {
+-  // Canvas readback noise, refined to stay inconspicuous:
+-  //  - Selection depends only on the seed, the pixel's absolute coordinates
+-  //    and its LSB-masked value, scattered over the whole image. No scan
+-  //    order, no fixed count, no row/column regularity.
+-  //  - Only one channel's LSB is forced per selected pixel, and only on
+-  //    opaque anti-aliasing transition pixels (where real GPUs already
+-  //    differ). Flat fills, smooth gradients and pure black/white are
+-  //    left exact, as a real browser would return them.
+-  //  - Eligibility is judged on masked (& ~1) values, which the transform
+-  //    itself never changes, so the transform is a strict fixed point:
+-  //    repeated application (getImageData / toDataURL / toBlob paths,
+-  //    repeated encoding) cannot drift.
+-  // Callers pass tightly packed rows (stride == info.minRowBytes());
+-  // origin_x/origin_y are the absolute coordinates of the buffer's
+-  // top-left pixel so sub-rectangle readbacks agree with full readbacks.
++  // Canvas readback noise, restricted to pixels whose value a real
++  // renderer does not determine exactly:
++  //  - Only opaque anti-aliasing blend pixels qualify: the pixel and its
++  //    neighbours must all lie (within rounding) on one foreground-
++  //    background colour line, with the pixel strictly between the
++  //    neighbour extremes. Deterministic content -- flat fills,
++  //    gradients, checkerboards, stripes, putImageData/drawImage copies
++  //    of known patterns, photo texture -- is returned bit-exact, as a
++  //    real browser would return it.
++  //  - A qualifying pixel is shifted by at most one LSB step along the
++  //    blend line (all channels move in proportion to the line
++  //    direction, like a slightly different coverage/rounding), never
++  //    off the line: grey anti-aliasing stays grey and channel ratios
++  //    are preserved.
++  //  - The shift depends only on the seed, the pixel's LSB-masked colour
++  //    and the quantised blend direction -- not on position -- so the
++  //    same pattern reads back identically anywhere, in sub-rectangles
++  //    and across getImageData/toDataURL/toBlob paths. Eligibility and
++  //    direction are judged on masked (& ~1) values, which the transform
++  //    never changes, and each channel's output LSB is a fixed point of
++  //    the shift rule, so repeated application cannot drift.
++  // Callers pass tightly packed rows (stride == info.minRowBytes()).
++  // origin_x/origin_y are retained for signature compatibility; the
++  // transform is deliberately position-independent.
++  (void)origin_x;
++  (void)origin_y;
+   const base::CommandLine* command_line =
+       base::CommandLine::ForCurrentProcess();
+   if (!command_line->HasSwitch(switches::kFingerprint) ||
+@@ -59,8 +70,8 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
+   const int ch_off[3] = {color_type == kRGBA_8888_SkColorType ? 0 : 2, 1,
+                          color_type == kRGBA_8888_SkColorType ? 2 : 0};
+   uint8_t* base = const_cast<uint8_t*>(static_cast<const uint8_t*>(addr));
+-  const int kNeighborDx[4] = {1, -1, 0, 0};
+-  const int kNeighborDy[4] = {0, 0, 1, -1};
++  const int kNeighborDx[8] = {1, -1, 0, 0, 1, 1, -1, -1};
++  const int kNeighborDy[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+ 
+   for (int y = 0; y < h; ++y) {
+     uint8_t* row = base + static_cast<size_t>(y) * row_bytes;
+@@ -69,11 +80,13 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
+       if (px[3] != 255) {
+         continue;  // Alpha is never touched; translucent pixels are exact.
+       }
+-      int masked[3] = {px[ch_off[0]] & ~1, px[ch_off[1]] & ~1,
+-                       px[ch_off[2]] & ~1};
++      const int masked[3] = {px[ch_off[0]] & ~1, px[ch_off[1]] & ~1,
++                             px[ch_off[2]] & ~1};
++      int neighbors[8][3];
++      int neighbor_count = 0;
+       int max_diff = 0;
+       int diff_neighbors = 0;
+-      for (int n = 0; n < 4; ++n) {
++      for (int n = 0; n < 8; ++n) {
+         const int nx = x + kNeighborDx[n];
+         const int ny = y + kNeighborDy[n];
+         if (nx < 0 || nx >= w || ny < 0 || ny >= h) {
+@@ -85,9 +98,11 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
+         if (q[3] != 255) {
+           continue;
+         }
++        int* nb = neighbors[neighbor_count++];
+         int d = 0;
+         for (int c = 0; c < 3; ++c) {
+-          int delta = masked[c] - (q[ch_off[c]] & ~1);
++          nb[c] = q[ch_off[c]] & ~1;
++          int delta = masked[c] - nb[c];
+           if (delta < 0) {
+             delta = -delta;
+           }
+@@ -102,38 +117,171 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
+           ++diff_neighbors;
+         }
+       }
+-      // Transition pixels only: a strong edge against at least three
+-      // differing neighbours (text/graphic anti-aliasing), never the flat
+-      // side of a straight rectangle edge.
++      // Strong transition against at least three differing neighbours
++      // (text/graphic anti-aliasing), never the flat side of a straight
++      // rectangle edge or a smooth gradient.
+       if (max_diff < 8 || diff_neighbors < 3) {
+         continue;
+       }
+-      uint64_t z = seed64 ^
+-                   static_cast<uint64_t>(
+-                       static_cast<uint32_t>(origin_x + x)) *
+-                       0xBF58476D1CE4E5B9ULL ^
+-                   static_cast<uint64_t>(
+-                       static_cast<uint32_t>(origin_y + y)) *
+-                       0x94D049BB133111EBULL;
+-      z = splitmix_finalizer(z);
+-      if ((z >> 32) >= 214748365ULL) {
+-        continue;  // Fixed probability 0.05 per eligible pixel.
+-      }
+-      int channel = -1;
+-      for (int k = 0; k < 3; ++k) {
+-        int candidate = (static_cast<int>((z >> 16) % 3) + k) % 3;
+-        // Never push an extreme channel off its rail (no (1,0,0)-style
+-        // colour casts on saturated pixels).
+-        if (masked[candidate] != 0 && masked[candidate] != 254) {
+-          channel = candidate;
++      // Blend line endpoints: darkest and lightest neighbours.
++      const int* lo = neighbors[0];
++      const int* hi = neighbors[0];
++      for (int n = 1; n < neighbor_count; ++n) {
++        const int sum = neighbors[n][0] + neighbors[n][1] + neighbors[n][2];
++        if (sum < lo[0] + lo[1] + lo[2]) {
++          lo = neighbors[n];
++        }
++        if (sum > hi[0] + hi[1] + hi[2]) {
++          hi = neighbors[n];
++        }
++      }
++      int v[3];
++      int vmax = 0;
++      for (int c = 0; c < 3; ++c) {
++        v[c] = hi[c] - lo[c];
++        const int av = v[c] < 0 ? -v[c] : v[c];
++        if (av > vmax) {
++          vmax = av;
++        }
++      }
++      // Neighbours must span a real foreground/background contrast. In a
++      // checkerboard every neighbour is the same opposite colour, so
++      // vmax is 0 and the pattern stays exact.
++      if (vmax < 32) {
++        continue;
++      }
++      // Both endpoint colours must occur at least twice in the 3x3
++      // neighbourhood (foreground/background plateaus of a real edge).
++      // Random known patterns -- including random greyscale, where
++      // every pixel is trivially collinear -- almost never repeat their
++      // exact extremes, so they stay bit-exact.
++      int lo_count = 0;
++      int hi_count = 0;
++      for (int n = 0; n < neighbor_count; ++n) {
++        if (neighbors[n][0] == lo[0] && neighbors[n][1] == lo[1] &&
++            neighbors[n][2] == lo[2]) {
++          ++lo_count;
++        }
++        if (neighbors[n][0] == hi[0] && neighbors[n][1] == hi[1] &&
++            neighbors[n][2] == hi[2]) {
++          ++hi_count;
++        }
++      }
++      if (lo_count < 2 || hi_count < 2) {
++        continue;
++      }
++      // Pixel must lie between the extremes on every channel.
++      bool between = true;
++      for (int c = 0; c < 3; ++c) {
++        const int mn = lo[c] < hi[c] ? lo[c] : hi[c];
++        const int mx = lo[c] < hi[c] ? hi[c] : lo[c];
++        if (masked[c] < mn - 2 || masked[c] > mx + 2) {
++          between = false;
+           break;
+         }
+       }
+-      if (channel < 0) {
++      if (!between) {
+         continue;
+       }
+-      uint8_t& component = px[ch_off[channel]];
+-      component = (component & ~1) | static_cast<uint8_t>(z & 1);
++      const int64_t vv =
++          static_cast<int64_t>(v[0]) * v[0] +
++          static_cast<int64_t>(v[1]) * v[1] +
++          static_cast<int64_t>(v[2]) * v[2];
++      // Pixel and neighbours must be collinear with the blend line
++      // (distance <= 3 in colour space): anti-aliasing blends of one
++      // foreground/background pair are; arbitrary known patterns and
++      // photo texture are not.
++      bool collinear = true;
++      for (int n = -1; n < neighbor_count; ++n) {
++        const int* q = n < 0 ? masked : neighbors[n];
++        const int64_t d0 = q[0] - lo[0];
++        const int64_t d1 = q[1] - lo[1];
++        const int64_t d2 = q[2] - lo[2];
++        const int64_t cx = d1 * v[2] - d2 * v[1];
++        const int64_t cy = d2 * v[0] - d0 * v[2];
++        const int64_t cz = d0 * v[1] - d1 * v[0];
++        if (cx * cx + cy * cy + cz * cz > 9 * vv) {
++          collinear = false;
++          break;
++        }
++      }
++      if (!collinear) {
++        continue;
++      }
++      // 5x5 continuation gate: every opaque pixel in the wider
++      // neighbourhood must also lie on the blend line segment (within
++      // rounding). A steep gradient keeps going past the 3x3 extremes
++      // and is rejected; a real edge plateaus at foreground/background.
++      bool continuation_ok = true;
++      for (int dy = -2; dy <= 2 && continuation_ok; ++dy) {
++        for (int dx = -2; dx <= 2; ++dx) {
++          if (dx == 0 && dy == 0) {
++            continue;
++          }
++          const int nx = x + dx;
++          const int ny = y + dy;
++          if (nx < 0 || nx >= w || ny < 0 || ny >= h) {
++            continue;
++          }
++          const uint8_t* q =
++              base + static_cast<size_t>(ny) * row_bytes +
++              static_cast<size_t>(nx) * 4;
++          if (q[3] != 255) {
++            continue;
++          }
++          const int64_t d0 = (q[ch_off[0]] & ~1) - lo[0];
++          const int64_t d1 = (q[ch_off[1]] & ~1) - lo[1];
++          const int64_t d2 = (q[ch_off[2]] & ~1) - lo[2];
++          const int64_t cx = d1 * v[2] - d2 * v[1];
++          const int64_t cy = d2 * v[0] - d0 * v[2];
++          const int64_t cz = d0 * v[1] - d1 * v[0];
++          const int64_t qdot = d0 * v[0] + d1 * v[1] + d2 * v[2];
++          if (cx * cx + cy * cy + cz * cz > 9 * vv ||
++              qdot * 100 < -3 * vv || qdot * 100 > 103 * vv) {
++            continuation_ok = false;
++            break;
++          }
++        }
++      }
++      if (!continuation_ok) {
++        continue;
++      }
++      // Strictly intermediate coverage: never shift a pixel that sits
++      // at (or within rounding of) either endpoint colour.
++      const int64_t dot =
++          static_cast<int64_t>(masked[0] - lo[0]) * v[0] +
++          static_cast<int64_t>(masked[1] - lo[1]) * v[1] +
++          static_cast<int64_t>(masked[2] - lo[2]) * v[2];
++      if (dot * 50 < vv || dot * 50 > vv * 49) {
++        continue;
++      }
++      // Seed-dependent shift along the line: sign and magnitude
++      // (0.500..0.999 of one LSB step on the dominant channel) from a
++      // hash of seed + masked colour + quantised direction.
++      uint64_t z = seed64 ^
++                   (static_cast<uint64_t>(masked[0]) |
++                    (static_cast<uint64_t>(masked[1]) << 8) |
++                    (static_cast<uint64_t>(masked[2]) << 16)) *
++                       0xBF58476D1CE4E5B9ULL;
++      for (int c = 0; c < 3; ++c) {
++        int ratio_q = (4 * v[c] + (v[c] >= 0 ? vmax / 2 : -vmax / 2)) / vmax;
++        if (ratio_q < -4) {
++          ratio_q = -4;
++        }
++        if (ratio_q > 4) {
++          ratio_q = 4;
++        }
++        z ^= static_cast<uint64_t>(ratio_q + 4) << (24 + 4 * c);
++      }
++      z = splitmix_finalizer(z);
++      const int sign = (z & 1) ? 1 : -1;
++      const int magnitude_milli = 500 + static_cast<int>((z >> 8) % 500);
++      for (int c = 0; c < 3; ++c) {
++        const int a_milli = sign * magnitude_milli * v[c] / vmax;
++        const int lsb = px[ch_off[c]] & 1;
++        const int out_lsb = (lsb * 1000 + a_milli + 500 >= 1000) ? 1 : 0;
++        px[ch_off[c]] = static_cast<uint8_t>(masked[c] + out_lsb);
++      }
+     }
+   }
+ }
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1,3 +1,7 @@
++#include <algorithm>
++#include <cstring>
++#include <vector>
++
+ #include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/command_line.h"
+@@ -2,5 +2,59 @@
+     if (read_pixels_successful && command_line->HasSwitch(switches::kFingerprint) &&
+         (!command_line->HasSwitch(switches::kDisableSpoofing) ||
+          command_line->GetSwitchValueASCII(switches::kDisableSpoofing).find("canvas") == std::string::npos)) {
+-      StaticBitmapImage::ShuffleSubchannelColorData(image_data_pixmap.addr(), image_data_pixmap.info(), sx, sy);
++      // Read two extra pixels of context around the requested rectangle
++      // before applying readback noise, so a sub-rectangle readback
++      // agrees pixel-for-pixel with a full-canvas readback (edge pixels
++      // see the same neighbours either way). Falls back to applying the
++      // noise to the rectangle alone if the expanded read is not
++      // possible.
++      bool applied = false;
++      const SkImageInfo& pixmap_info = image_data_pixmap.info();
++      if (sw > 0 && sh > 0 &&
++          (pixmap_info.colorType() == kRGBA_8888_SkColorType ||
++           pixmap_info.colorType() == kBGRA_8888_SkColorType)) {
++        const int snap_w = snapshot->Size().width();
++        const int snap_h = snapshot->Size().height();
++        const int ex = sx > 1 ? sx - 2 : 0;
++        const int ey = sy > 1 ? sy - 2 : 0;
++        const int64_t er64 = static_cast<int64_t>(sx) + sw + 2;
++        const int64_t eb64 = static_cast<int64_t>(sy) + sh + 2;
++        const int er = er64 < snap_w ? static_cast<int>(er64) : snap_w;
++        const int eb = eb64 < snap_h ? static_cast<int>(eb64) : snap_h;
++        const int ew = er - ex;
++        const int eh = eb - ey;
++        if (ew > 0 && eh > 0 &&
++            static_cast<int64_t>(ew) * eh <= (32 << 20)) {
++          SkImageInfo expanded_info = SkImageInfo::Make(
++              ew, eh, pixmap_info.colorType(), pixmap_info.alphaType(),
++              pixmap_info.refColorSpace());
++          std::vector<uint8_t> expanded(static_cast<size_t>(ew) * eh * 4);
++          if (snapshot->PaintImageForCurrentFrame().readPixels(
++                  expanded_info, expanded.data(),
++                  static_cast<size_t>(ew) * 4, ex, ey)) {
++            StaticBitmapImage::ShuffleSubchannelColorData(
++                expanded.data(), expanded_info, ex, ey);
++            uint8_t* dst =
++                static_cast<uint8_t*>(image_data_pixmap.writable_addr());
++            const size_t dst_row = image_data_pixmap.rowBytes();
++            const int ix0 = sx > ex ? sx : ex;
++            const int iy0 = sy > ey ? sy : ey;
++            const int64_t ix1_64 = static_cast<int64_t>(sx) + sw;
++            const int64_t iy1_64 = static_cast<int64_t>(sy) + sh;
++            const int ix1 = ix1_64 < er ? static_cast<int>(ix1_64) : er;
++            const int iy1 = iy1_64 < eb ? static_cast<int>(iy1_64) : eb;
++            for (int yy = iy0; yy < iy1; ++yy) {
++              memcpy(dst + static_cast<size_t>(yy - sy) * dst_row +
++                         static_cast<size_t>(ix0 - sx) * 4,
++                     expanded.data() +
++                         (static_cast<size_t>(yy - ey) * ew + (ix0 - ex)) * 4,
++                     static_cast<size_t>(ix1 - ix0) * 4);
++            }
++            applied = true;
++          }
++        }
++      }
++      if (!applied) {
++        StaticBitmapImage::ShuffleSubchannelColorData(image_data_pixmap.addr(), image_data_pixmap.info(), sx, sy);
++      }
+     }

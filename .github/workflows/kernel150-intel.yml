@@ -1,10 +1,13 @@
 name: kernel150-intel
 
-# Build the fingerprint-chromium 148 kernel for Intel Macs (x86_64) as a
+# Build the fingerprint-chromium 150 kernel for Intel Macs (x86_64) as a
 # relay across several jobs: upstream ships macOS arm64 only, and a full
 # Chromium build does not fit in one 6h job on the standard Intel runner.
 # Each leg compiles until its budget ends, snapshots the build tree to the
-# "build-state" release, and dispatches the next leg. See intel/relay.sh.
+# "build-state-150" release, and dispatches the next leg. The r3 round
+# restores the pre-r2 snapshot, injects the r3 delta (intel/delta_r3.py),
+# and publishes to "kernel150-result-r3" in a single long leg (1 macOS
+# slot; the ARM line keeps the other 4). See intel/relay.sh.
 
 on:
   push:
@@ -23,7 +26,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-26-intel
-    timeout-minutes: 240
+    timeout-minutes: 350
     steps:
       - name: Check out this repo (relay scripts)
         uses: actions/checkout@v4
@@ -133,3 +136,22 @@ jobs:
             ucm/build/ninja-log.txt
           retention-days: 3
           if-no-files-found: ignore
+
+      - name: Publish failure log tail (unauthenticated-readable)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Job logs/artifacts need auth to download; release assets do
+          # not. Park the log tail on build-state-150 so the bench can
+          # diagnose a failed leg without a token. Never touches
+          # state.json or the snapshot parts.
+          {
+            echo "run ${{ github.run_id }} sha ${{ github.sha }} failed"
+            echo "=== relay-log.txt (tail 300) ==="
+            tail -300 relay-log.txt 2>/dev/null || echo "(no relay log)"
+            echo "=== ninja-log.txt (tail 300) ==="
+            tail -300 ucm/build/ninja-log.txt 2>/dev/null || echo "(no ninja log)"
+          } > "fail-intel-r3-${{ github.run_id }}.txt"
+          gh release upload build-state-150 --repo "${{ github.repository }}" \
+            --clobber "fail-intel-r3-${{ github.run_id }}.txt" || true

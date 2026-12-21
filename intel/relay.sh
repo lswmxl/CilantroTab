@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
-# Relay driver for building fingerprint-chromium 148 (x86_64) across several
+# Relay driver for building fingerprint-chromium 150 (x86_64) across several
 # GitHub Actions jobs: each leg compiles until its time budget runs out, then
-# snapshots the build tree into a GitHub Release ("build-state") and triggers
-# the next leg. The final leg packages the app and publishes "kernel-result".
+# snapshots the build tree into a GitHub Release ("build-state-150") and
+# triggers the next leg. The final leg packages the app and publishes
+# "kernel150-result-r3" (the r1 "kernel150-result" is never touched).
+#
+# r3 round: the restored snapshot is the pre-r2 tree, so after restore the
+# leg injects the r3 delta (022 Intl + 023 deviceMemory/canvas + 024 canvas
+# blend-line + UA version table 150, see intel/delta_r3.py) before ninja.
+# The injection is idempotent; a leg whose snapshot already contains the
+# delta compiles only what remains.
 #
 # Runs on the Actions runner with CWD = repo root; expects ./ucm to contain
-# ungoogled-chromium-macos @148.0.7778.215-1.1 with its core submodule
-# replaced by adryfish/fingerprint-chromium @148.0.7778.215.
+# ungoogled-chromium-macos with its core submodule replaced by the patched
+# core in kernel150/core.
 # Requires: GH_TOKEN (contents+actions write), gh, zstd, coreutils.
 set -uo pipefail
 
 REPO="${GITHUB_REPOSITORY:?}"
 STATE_TAG="build-state-150"
-RESULT_TAG="kernel150-result"
+RESULT_TAG="kernel150-result-r3"
 RESULT_FILE="fingerprint-chromium-150.0.7871.186-x86_64.zip"
 MAX_LEG=150
 ARCH="x86_64"
 START_TS="$(date +%s)"
-DEADLINE_TS=$((START_TS + 150 * 60))   # short legs: snapshot before runner-loss zone; compile stops SNAP_RESERVE earlier
-SNAP_RESERVE=2700                      # keep 45min for snapshot + upload
+DEADLINE_TS=$((START_TS + 300 * 60))   # r3 incremental leg: one long leg (job cap 350min incl. setup); compile stops SNAP_RESERVE earlier
+SNAP_RESERVE=2400                      # keep 40min for snapshot + upload if the leg runs partial
 WORK="$GITHUB_WORKSPACE"
 STATE_DL="$WORK/.state-dl"
 
@@ -260,10 +267,6 @@ PYEOF
 }
 
 trigger_next_leg() {
-  if [ -f "$WORK/intel/PAUSE_SINGLE" ]; then
-    log "intel/PAUSE_SINGLE present; not chaining (shard production takes over)"
-    return 0
-  fi
   log "triggering leg $((LEG + 1))..."
   gh workflow run kernel150-intel.yml --repo "$REPO" --ref kernel150
 }
@@ -306,6 +309,28 @@ ensure_toolchain() {
     return 1
   fi
   log "toolchain OK: $("$rust/bin/rustc" --version 2>/dev/null || echo 'rustc ?'), bindgen present"
+}
+
+remaining_edges() {
+  # ninja dry-run: last [i/n] gives remaining edge count; 0 if clean
+  local out
+  out="$(cd "$WORK/ucm/build/src" && ninja -n -C out/Default chrome chromedriver 2>&1 | tail -5)"
+  echo "$out" | grep -o '\[[0-9][0-9]*/[0-9][0-9]*\]' | tail -1 \
+    | sed 's/.*\///;s/\]//' || echo 0
+}
+
+apply_delta() {
+  # Inject the r3 delta into the restored (pre-r2) source tree. Failing
+  # here must fail the leg: compiling without the delta would silently
+  # repackage the r1 binary under the r3 tag.
+  local before after
+  before="$(remaining_edges)"
+  log "remaining edges before delta: $before"
+  python3 "$WORK/intel/delta_r3.py" "$WORK/ucm/build/src" \
+    "$WORK/kernel150/core/patches/extra/fingerprint" || return 1
+  after="$(remaining_edges)"
+  log "remaining edges after delta: $after (before: $before)"
+  echo "::notice::delta remaining before=$before after=$after"
 }
 
 # ---------------------------------------------------------------- phases
@@ -384,6 +409,10 @@ run_package() {
   log "package phase"
   local src="$WORK/ucm/build/src"
   cd "$src"
+  file out/Default/Chromium.app/Contents/MacOS/Chromium || true
+  /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' \
+    out/Default/Chromium.app/Contents/Info.plist 2>/dev/null \
+    | sed 's/^/LSMinimumSystemVersion: /' || true
   xattr -cs out/Default/Chromium.app 2>/dev/null || true
   codesign --force --deep --sign - out/Default/Chromium.app \
     || log "WARN: ad-hoc signing failed; shipping unsigned"
@@ -401,14 +430,16 @@ json.dump({"file": os.path.basename(fp), "sha256": h.hexdigest(),
            "size": os.path.getsize(fp)}, open("result.json", "w"))
 print("result.json written")
 PYEOF
-  gh release delete "$RESULT_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
-  gh release create "$RESULT_TAG" --repo "$REPO" \
-    --title "fingerprint-chromium 150 dual-rule x86_64 (personal build)" \
-    --notes "Self-built Intel macOS kernel. Personal use; delete after download."
-  upload_retry "$RESULT_FILE" "$RESULT_TAG" "--clobber"
-  upload_retry result.json "$RESULT_TAG" "--clobber"
-  gh release delete "$STATE_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
-  log "result published and state cleaned up"
+  # Never delete/recreate releases here: kernel150-result (r1) and the
+  # build-state-150 snapshot stay untouched; r3 assets are clobbered in
+  # place on a re-run.
+  gh release view "$RESULT_TAG" --repo "$REPO" >/dev/null 2>&1 \
+    || gh release create "$RESULT_TAG" --repo "$REPO" \
+         --title "fingerprint-chromium 150 dual-rule x86_64 r3 (personal build)" \
+         --notes "Self-built Intel macOS kernel, r3 delta (Intl/deviceMemory/canvas/UA150). Personal use; delete after download."
+  upload_retry "$RESULT_FILE" "$RESULT_TAG" "--clobber" || return 1
+  upload_retry result.json "$RESULT_TAG" "--clobber" || return 1
+  log "result published to $RESULT_TAG (snapshot kept for inspection)"
 }
 
 progress_line() {
@@ -416,11 +447,7 @@ progress_line() {
 }
 
 # ---------------------------------------------------------------- main
-log "leg starting; repo=$REPO"
-if [ -f "$WORK/intel/PAUSE_SINGLE" ]; then
-  log "intel/PAUSE_SINGLE present; single line paused, exiting without touching state"
-  exit 0
-fi
+log "leg starting; repo=$REPO result_tag=$RESULT_TAG"
 df -h / | tail -1
 
 if [ "${FRESH_START:-0}" = "1" ]; then
@@ -449,6 +476,11 @@ if ! ensure_toolchain; then
   exit 1
 fi
 
+if ! apply_delta; then
+  log "delta injection FAILED; not starting ninja (would rebuild r1 code)"
+  exit 1
+fi
+
 run_compile
 RESULT="$COMPILE_RESULT"
 PROG="$(progress_line)"
@@ -456,7 +488,7 @@ log "compile result: $RESULT (progress $PROG)"
 
 case "$RESULT" in
   done)
-    run_package
+    run_package || { log "package FAILED"; exit 1; }
     log "BUILD COMPLETE on leg $LEG"
     ;;
   partial)
