@@ -43,9 +43,13 @@ jobs:
 
       - name: Verify bundle and package zip
         run: |
-          set -euo pipefail
+          set -euxo pipefail
+          exec > >(tee verify-log.txt) 2>&1
           version=$(python3 -c "import json; print(json.load(open('crates/ct-app/tauri.conf.json'))['version'])")
-          app=$(ls -d target/release/bundle/macos/*.app crates/ct-app/target/release/bundle/macos/*.app 2>/dev/null | head -n 1)
+          app=""
+          for cand in target/release/bundle/macos/*.app crates/ct-app/target/release/bundle/macos/*.app; do
+            if [ -d "$cand" ]; then app="$cand"; break; fi
+          done
           test -d "$app"
           res="$app/Contents/Resources"
           for f in kernel.json persona_catalog.json persona_catalog_150.json web/index.html web/app.js; do
@@ -87,7 +91,9 @@ jobs:
         run: |
           {
             echo "run ${{ github.run_id }} sha ${{ github.sha }} personal build failed"
-            tail -400 build-log.txt 2>/dev/null || echo "(no build log)"
+            tail -200 build-log.txt 2>/dev/null || echo "(no build log)"
+            echo "=== verify-log.txt (tail 200) ==="
+            tail -200 verify-log.txt 2>/dev/null || echo "(no verify log)"
           } > "fail-intel-personal-${{ github.run_id }}.txt"
           gh release view intel-app-personal --repo "${{ github.repository }}" >/dev/null 2>&1 \
             || gh release create intel-app-personal --repo "${{ github.repository }}" \
