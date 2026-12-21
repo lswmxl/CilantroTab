@@ -10,6 +10,7 @@ in series order:
   022  Intl default locale follows --lang
   023  deviceMemory capped at 8 + canvas noise refinement
   024  canvas noise restricted to blend-line pixels (r3)
+  025  macOS architecture/GPU pool follows build arch (r4)
   UA   Chromium/Edge version table 148 -> 150 in fingerprint_data.h
        (Win/Linux snapshots already carried this; Intel did not)
 
@@ -176,7 +177,8 @@ def main():
                 superseded.add(rel)
     for name in ("022-intl-default-locale.patch",
                  "023-canvas-noise-refine.patch",
-                 "024-canvas-noise-r3.patch"):
+                 "024-canvas-noise-r3.patch",
+                 "025-mac-arch-gpu-pool.patch"):
         patch_path = patch_dir / name
         if not patch_path.is_file():
             print(f"delta_r3: ERROR missing {patch_path}", file=sys.stderr)

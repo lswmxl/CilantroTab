@@ -19,7 +19,7 @@ set -uo pipefail
 
 REPO="${GITHUB_REPOSITORY:?}"
 STATE_TAG="build-state-150"
-RESULT_TAG="kernel150-result-r3"
+RESULT_TAG="kernel150-result-r4"
 RESULT_FILE="fingerprint-chromium-150.0.7871.186-x86_64.zip"
 MAX_LEG=150
 ARCH="x86_64"
@@ -436,7 +436,7 @@ PYEOF
   gh release view "$RESULT_TAG" --repo "$REPO" >/dev/null 2>&1 \
     || gh release create "$RESULT_TAG" --repo "$REPO" \
          --title "fingerprint-chromium 150 dual-rule x86_64 r3 (personal build)" \
-         --notes "Self-built Intel macOS kernel, r3 delta (Intl/deviceMemory/canvas/UA150). Personal use; delete after download."
+         --notes "Self-built Intel macOS kernel, r4 delta (Intl/deviceMemory/canvas/UA150/mac arch+GPU pool). Personal use; delete after download."
   upload_retry "$RESULT_FILE" "$RESULT_TAG" "--clobber" || return 1
   upload_retry result.json "$RESULT_TAG" "--clobber" || return 1
   log "result published to $RESULT_TAG (snapshot kept for inspection)"
