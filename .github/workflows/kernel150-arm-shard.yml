@@ -87,7 +87,7 @@ jobs:
           done
           test -d ucm
           # patched core (ungoogled 150.0.7871.186-1 + fingerprint dual-rule
-          # patches incl. 021-024) ships in this repo under kernel150/core
+          # patches incl. 021-025) ships in this repo under kernel150/core
           rm -rf ucm/ungoogled-chromium
           cp -r kernel150/core ucm/ungoogled-chromium
           cat ucm/ungoogled-chromium/chromium_version.txt
@@ -220,7 +220,7 @@ jobs:
           done
           test -d ucm
           # patched core (ungoogled 150.0.7871.186-1 + fingerprint dual-rule
-          # patches incl. 021-024) ships in this repo under kernel150/core
+          # patches incl. 021-025) ships in this repo under kernel150/core
           rm -rf ucm/ungoogled-chromium
           cp -r kernel150/core ucm/ungoogled-chromium
           cat ucm/ungoogled-chromium/chromium_version.txt
