@@ -1,1 +1,1 @@
-arm64 setup leg retrigger 2026-12-21 r7 (r6 setup failed: clone failure swallowed, gn gen.py missing, bindgen host domain-substituted; fail-fast + host restore fix)
+arm64 setup leg retrigger 2026-12-21 r8 (r7 queued-cancelled after 15min, no runner, no steps; dc682ed fail-fast fix unchanged)
