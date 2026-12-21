@@ -296,6 +296,9 @@ ensure_toolchain() {
   fi
   if [ ! -x "$rust/bin/bindgen" ]; then
     log "bindgen missing; building it now"
+    [ -f "$src/tools/rust/build_bindgen.py" ] && sed -i '' \
+      's/chromium.9oo91esource.qjz9zk/chromium.googlesource.com/g' \
+      "$src/tools/rust/build_bindgen.py"
     ( cd "$src" && ./tools/rust/build_bindgen.py --skip-test ) || return 1
   fi
   if [ ! -x "$rust/bin/bindgen" ]; then
@@ -307,31 +310,67 @@ ensure_toolchain() {
 
 # ---------------------------------------------------------------- phases
 run_setup() {
+  # fail fast at the step that broke: without set -e a clone.py failure
+  # used to cascade silently and only surface 10 min later as missing
+  # gn/build/gen.py + bindgen (r6, 2026-12-21)
   log "setup phase (fresh): fetch source, patch, gn gen"
   cd "$WORK/ucm"
   mkdir -p build/download_cache
-  ./retrieve_and_unpack_resource.sh -g "$ARCH"
+  ./retrieve_and_unpack_resource.sh -g "$ARCH" \
+    || { log "ERROR: retrieve -g (clone.py) failed"; cd "$WORK"; return 1; }
+  if [ ! -f build/src/tools/gn/build/gen.py ]; then
+    log "WARN: tools/gn/build/gen.py missing after retrieve; ls tools/gn:"
+    ls build/src/tools/gn 2>/dev/null || true
+    # clone.py stages the gn repo in uc_staging/gn and copies it into
+    # tools/gn at the end; salvage that copy if staging survived
+    if [ -f build/src/uc_staging/gn/build/gen.py ]; then
+      log "salvaging gn tree from uc_staging/gn"
+      cp -R build/src/uc_staging/gn/build build/src/uc_staging/gn/src \
+            build/src/tools/gn/ 2>/dev/null || true
+      [ -f build/src/uc_staging/gn/out/last_commit_position.h ] \
+        && cp build/src/uc_staging/gn/out/last_commit_position.h \
+              build/src/tools/gn/bootstrap/ || true
+    fi
+  fi
+  [ -f build/src/tools/gn/build/gen.py ] \
+    || { log "ERROR: gn source incomplete after retrieve"; cd "$WORK"; return 1; }
   mkdir -p build/src/out/Default
-  python3 ungoogled-chromium/utils/prune_binaries.py build/src ungoogled-chromium/pruning.list
-  python3 ungoogled-chromium/utils/patches.py apply build/src ungoogled-chromium/patches patches
+  python3 ungoogled-chromium/utils/prune_binaries.py build/src ungoogled-chromium/pruning.list \
+    || { log "ERROR: prune_binaries failed"; cd "$WORK"; return 1; }
+  python3 ungoogled-chromium/utils/patches.py apply build/src ungoogled-chromium/patches patches \
+    || { log "ERROR: patches.py apply failed"; cd "$WORK"; return 1; }
   python3 ungoogled-chromium/utils/domain_substitution.py apply \
     -r ungoogled-chromium/domain_regex.list \
-    -f ungoogled-chromium/domain_substitution.list build/src
+    -f ungoogled-chromium/domain_substitution.list build/src \
+    || { log "ERROR: domain substitution failed"; cd "$WORK"; return 1; }
+  # domain substitution rewrites the googlesource host inside the
+  # tool-download scripts; undo it there or build_bindgen.py tries to
+  # clone from a nonexistent host (same fix as the linux150 setup)
+  local f
+  for f in build/src/tools/rust/build_bindgen.py \
+           build/src/tools/rust/build_rust.py \
+           build/src/tools/clang/scripts/build.py; do
+    [ -f "$f" ] && sed -i '' 's/chromium.9oo91esource.qjz9zk/chromium.googlesource.com/g' "$f"
+  done
   cat ungoogled-chromium/flags.gn flags.macos.gn > build/src/out/Default/args.gn
   echo 'target_cpu = "arm64"' >> build/src/out/Default/args.gn
   mkdir -p build/src/third_party/llvm-build/Release+Asserts
   mkdir -p build/src/third_party/rust-toolchain/bin
-  ./retrieve_and_unpack_resource.sh -p "$ARCH"
+  ./retrieve_and_unpack_resource.sh -p "$ARCH" \
+    || { log "ERROR: retrieve -p (toolchain) failed"; cd "$WORK"; return 1; }
   cd build/src
-  ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles
-  ./tools/rust/build_bindgen.py --skip-test
+  ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles \
+    || { log "ERROR: gn bootstrap failed"; cd "$WORK"; return 1; }
+  ./tools/rust/build_bindgen.py --skip-test \
+    || { log "ERROR: build_bindgen.py failed"; cd "$WORK"; return 1; }
   # fail setup loudly instead of snapshotting a tree ninja cannot build
   if [ ! -x third_party/rust-toolchain/bin/bindgen ]; then
     log "ERROR: bindgen missing after build_bindgen.py; setup incomplete"
     cd "$WORK"
     return 1
   fi
-  ./out/Default/gn gen out/Default --fail-on-unused-args
+  ./out/Default/gn gen out/Default --fail-on-unused-args \
+    || { log "ERROR: gn gen failed"; cd "$WORK"; return 1; }
   touch "$WORK/ucm/build/.setup-done"
   cd "$WORK"
   log "setup done"

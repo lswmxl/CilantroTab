@@ -156,6 +156,9 @@ ensure_toolchain() {
   [ -x "$rust/bin/cargo" ] && [ -x "$rust/bin/rustc" ] || { log "ERROR: rust toolchain incomplete"; return 1; }
   if [ ! -x "$rust/bin/bindgen" ]; then
     log "bindgen missing; building"
+    [ -f "$SRC/tools/rust/build_bindgen.py" ] && sed -i '' \
+      's/chromium.9oo91esource.qjz9zk/chromium.googlesource.com/g' \
+      "$SRC/tools/rust/build_bindgen.py"
     ( cd "$SRC" && ./tools/rust/build_bindgen.py --skip-test ) || return 1
   fi
   [ -x "$rust/bin/bindgen" ] || { log "ERROR: bindgen missing"; return 1; }

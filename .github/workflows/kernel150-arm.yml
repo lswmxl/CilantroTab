@@ -142,8 +142,8 @@ jobs:
           # it as "no committed snapshot" and starts fresh.
           {
             echo "run ${{ github.run_id }} sha ${{ github.sha }} setup failed"
-            echo "=== setup-log.txt (tail 400) ==="
-            tail -400 setup-log.txt 2>/dev/null || echo "(no setup log)"
+            echo "=== setup-log.txt (tail 3000) ==="
+            tail -3000 setup-log.txt 2>/dev/null || echo "(no setup log)"
           } > "fail-arm-setup-${{ github.run_id }}.txt"
           gh release view build-state-150-arm64 --repo "${{ github.repository }}" >/dev/null 2>&1 \
             || gh release create build-state-150-arm64 --repo "${{ github.repository }}" \
