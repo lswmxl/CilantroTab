@@ -37,7 +37,8 @@ diff --git a/third_party/blink/common/user_agent/user_agent_metadata.cc b/third_
 diff --git a/components/ungoogled/webgl_config_data.h b/components/ungoogled/webgl_config_data.h
 --- a/components/ungoogled/webgl_config_data.h
 +++ b/components/ungoogled/webgl_config_data.h
-@@ -2346,4 +2346,56 @@
+@@ -2345,5 +2345,57 @@
+ 
 +
 +// ---- macOS Intel pool (x86_64 builds) ----
 +// Numeric parameter sets reuse kMac0_*: the ANGLE Metal backend reports
@@ -97,7 +98,8 @@ diff --git a/components/ungoogled/webgl_config_data.h b/components/ungoogled/web
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
 --- a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
-@@ -22,1 +22,2 @@
+@@ -21,2 +21,3 @@
+ 
 +using ungoogled::fingerprint::kMacOSIntelWebGLConfigs;
  using ungoogled::fingerprint::kMacOSWebGLConfigs;
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
