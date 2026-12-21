@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   shard:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -176,7 +176,7 @@ jobs:
   merge:
     needs: shard
     if: ${{ !cancelled() }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4

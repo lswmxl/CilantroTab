@@ -3,7 +3,7 @@ name: kernel150-arm
 # Apple Silicon (arm64) kernel build, setup leg: fresh setup (fetch source,
 # apply kernel150/core patches, gn gen), snapshot to build-state-150-arm64,
 # then trigger 4-way shard production. Re-trigger by touching arm/START.
-# Standard runner macos-15 (arm64, 3 cores / 7 GB); unsigned build.
+# Standard runner macos-26 (arm64, 3 cores / 7 GB); unsigned build.
 
 on:
   push:
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   setup:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
