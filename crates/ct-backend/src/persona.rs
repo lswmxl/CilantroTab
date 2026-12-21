@@ -9,26 +9,39 @@ use std::sync::OnceLock;
 
 pub const CHECK_DEADLINE: i64 = 10; // checking 硬上限（秒）
 
+fn load_catalog(file: &str) -> Option<Value> {
+    let p = paths::resource_dir().join(file);
+    let text = std::fs::read_to_string(p).ok()?;
+    let data: Value = serde_json::from_str(&text).ok()?;
+    if !data.is_object() || data.get("buckets").map(|b| b.is_array()).unwrap_or(false) == false {
+        return None;
+    }
+    if data
+        .get("buckets")
+        .and_then(|b| b.as_array())
+        .map(|a| a.is_empty())
+        .unwrap_or(true)
+    {
+        return None;
+    }
+    Some(data)
+}
+
+/// 双目录：已装 150 内核用 150 目录（mem 归一 8），装 148 用旧目录。
+/// 两份各缓存一份、每次按已装版本选，运行中升级内核后新建环境即切目录。
 fn catalog() -> Option<&'static Value> {
-    static CAT: OnceLock<Option<Value>> = OnceLock::new();
-    CAT.get_or_init(|| {
-        let p = paths::resource_dir().join("persona_catalog.json");
-        let text = std::fs::read_to_string(p).ok()?;
-        let data: Value = serde_json::from_str(&text).ok()?;
-        if !data.is_object() || data.get("buckets").map(|b| b.is_array()).unwrap_or(false) == false {
-            return None;
-        }
-        if data
-            .get("buckets")
-            .and_then(|b| b.as_array())
-            .map(|a| a.is_empty())
-            .unwrap_or(true)
-        {
-            return None;
-        }
-        Some(data)
-    })
-    .as_ref()
+    static CAT148: OnceLock<Option<Value>> = OnceLock::new();
+    static CAT150: OnceLock<Option<Value>> = OnceLock::new();
+    if crate::kernel::installed_is_150() {
+        CAT150
+            .get_or_init(|| load_catalog("persona_catalog_150.json"))
+            .as_ref()
+            .or_else(|| CAT148.get_or_init(|| load_catalog("persona_catalog.json")).as_ref())
+    } else {
+        CAT148
+            .get_or_init(|| load_catalog("persona_catalog.json"))
+            .as_ref()
+    }
 }
 
 /// 目录只覆盖默认映射：windows 平台 + 系统版本留空。
@@ -120,7 +133,6 @@ pub fn measure_tap(tap: &Map<String, Value>, base_url: &str) -> Result<Value, St
         format!("--user-data-dir={}", tmp.to_string_lossy()),
         format!("--fingerprint={}", seed),
         format!("--fingerprint-platform={}", platform),
-        format!("--fingerprint-gpu-rule={}", crate::store::gpu_rule(tap)),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         format!("--remote-debugging-port={}", port),
@@ -135,9 +147,8 @@ pub fn measure_tap(tap: &Map<String, Value>, base_url: &str) -> Result<Value, St
         args.push("--disable-gpu".into());
         args.push("--enable-unsafe-swiftshader".into());
     }
-    let pv = crate::util::str_or(tap.get("platform_version").unwrap_or(&Value::Null), "");
-    if !pv.is_empty() {
-        args.push(format!("--fingerprint-platform-version={}", pv));
+    if let Some(arg) = crate::store::platform_version_arg(tap) {
+        args.push(arg);
     }
     let cores = py_int_or0(tap.get("cpu_cores").unwrap_or(&Value::Null));
     if cores > 0 {
@@ -213,13 +224,26 @@ fn persona_rec(bucket: &Map<String, Value>, cores: i64, now: i64) -> Value {
 /// 已占用种子绝不复发；第一遍发天然组合；第二遍同桶换核数；
 /// pinned_cores > 0 时按用户核数找没人占的桶。耗尽/无目录返回 None。
 pub fn allocate(taps: &[Value], pinned_cores: i64) -> Option<Value> {
-    let cat = catalog()?;
+    allocate_from(catalog()?, taps, pinned_cores)
+}
+
+fn allocate_from(cat: &Value, taps: &[Value], pinned_cores: i64) -> Option<Value> {
     let buckets = cat.get("buckets")?.as_array()?;
     let mut used_keys: std::collections::HashSet<String> = Default::default();
     let mut used_seeds: std::collections::HashSet<i64> = Default::default();
     for t in taps {
         if let Some(o) = t.as_object() {
             if let Some(k) = key_of(o.get("persona").unwrap_or(&Value::Null)) {
+                // 150 内核 deviceMemory 恒 8：老环境登记的 mem（16/32）归一为 8
+                // 一并占用，防新分配的实际信号与老环境撞车。
+                if let Some(p) = o.get("persona").and_then(|v| v.as_object()) {
+                    used_keys.insert(format!(
+                        "{}|8|{}|{}",
+                        crate::util::str_or(p.get("gpu").unwrap_or(&Value::Null), ""),
+                        crate::util::str_or(p.get("audio").unwrap_or(&Value::Null), ""),
+                        py_int_or0(p.get("cores").unwrap_or(&Value::Null))
+                    ));
+                }
                 used_keys.insert(k);
             }
             let s = py_int_or0(o.get("seed").unwrap_or(&Value::Null));
@@ -328,4 +352,54 @@ pub fn allocate(taps: &[Value], pinned_cores: i64) -> Option<Value> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(file: &str) -> Value {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources")
+            .join(file);
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn catalog150_natural_87_and_allocate_30_no_collision() {
+        let cat = load("persona_catalog_150.json");
+        assert_eq!(cat["kernel"], "150.0.7871.186");
+        let buckets = cat["buckets"].as_array().unwrap();
+        assert_eq!(buckets.len(), 87);
+        assert!(buckets.iter().all(|b| b["mem"] == 8));
+        // 连建 30 个：key 与 seed 两两不撞
+        let mut taps: Vec<Value> = Vec::new();
+        let mut keys = std::collections::HashSet::new();
+        let mut seeds = std::collections::HashSet::new();
+        for _ in 0..30 {
+            let a = allocate_from(&cat, &taps, 0).expect("allocate");
+            let seed = a["seed"].as_i64().unwrap();
+            assert!(seeds.insert(seed), "seed collision {seed}");
+            let k = key_of(&a["persona"]).unwrap();
+            assert!(keys.insert(k.clone()), "key collision {k}");
+            taps.push(json!({"seed": seed, "persona": a["persona"]}));
+        }
+    }
+
+    #[test]
+    fn old_env_mem_normalized_blocks_collision() {
+        let cat = load("persona_catalog_150.json");
+        // 老环境登记 mem=32、同 gpu/audio/cores 与 150 目录首桶天然组合一致时，
+        // 该组合不得再发给新环境。
+        let b = &cat["buckets"][0];
+        let seed0 = b["seeds"][0]["seed"].as_i64().unwrap();
+        let cores0 = b["seeds"][0]["cores"].as_i64().unwrap();
+        let taps = vec![json!({
+            "seed": 42424242,
+            "persona": {"gpu": b["gpu"], "mem": 32, "audio": b["audio"],
+                        "cores": cores0, "status": "ready"}
+        })];
+        let a = allocate_from(&cat, &taps, 0).expect("allocate");
+        assert_ne!(a["seed"].as_i64().unwrap(), seed0);
+    }
 }

@@ -1,8 +1,9 @@
 name: build-macos-intel
 
-# 个人版：Intel Mac (x86_64) 程序构建，预置自编 150 双规则内核清单（验收版）。
-# 只在小号 fork 的 intel-app 分支跑，产物发 fork 的 intel-app-personal
-# Release，不进公开仓。
+# 个人版：Intel Mac (x86_64) 客户端 v1.1.4（main 代码）+ 自编 150 r3 内核 zip。
+# 只在 fork 的 intel-app 分支跑，产物发 fork 的 intel-app-personal
+# Release，不进公开仓。内核清单 macos-x64 条目仍是占位（fail-closed），
+# 所以包内带内核 zip，装好客户端后在内核状态行手动导入。
 
 on:
   push:
@@ -33,7 +34,8 @@ jobs:
           node-version: 20
 
       - name: Install Tauri CLI
-        run: npm i -g "@tauri-apps/cli@^2"
+        # Pinned to the same version as build-windows/build-macos.
+        run: npm i -g "@tauri-apps/cli@2.13.1"
 
       - name: Tauri build
         working-directory: crates/ct-app
@@ -41,42 +43,71 @@ jobs:
 
       - name: Verify bundle contents
         run: |
-          APP=$(ls -d target/release/bundle/macos/*.app)
+          set -euo pipefail
+          APP=$(ls -d target/release/bundle/macos/*.app | head -n 1)
+          test -d "$APP"
           echo "app: $APP"
-          file "$APP/Contents/MacOS/"*
-          file "$APP/Contents/MacOS/"* | grep -q "x86_64" || { echo "exe not x86_64"; exit 1; }
-          for f in kernel.json persona_catalog.json web/index.html; do
-            test -e "$APP/Contents/Resources/$f" || { echo "MISSING $f"; find "$APP" -maxdepth 4 | head -50; exit 1; }
+          res="$APP/Contents/Resources"
+          for f in kernel.json persona_catalog.json persona_catalog_150.json web/index.html web/app.js; do
+            if [ ! -f "$res/$f" ]; then
+              echo "MISSING bundle resource: $res/$f" >&2
+              find "$APP" -maxdepth 4 | head -50
+              exit 1
+            fi
             echo "ok $f"
           done
-          grep -o 'fingerprint-chromium-150[^"]*\.zip' "$APP/Contents/Resources/kernel.json"
+          exe_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")
+          exe="$APP/Contents/MacOS/$exe_name"
+          test -x "$exe"
+          file "$exe"
+          file "$exe" | grep -q "x86_64" || { echo "exe not x86_64"; exit 1; }
+          min_os=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")
+          echo "LSMinimumSystemVersion: $min_os"
+          python3 -c "
+          parts = [int(x) for x in '$min_os'.split('.')]
+          assert tuple(parts[:2]) <= (13, 7), 'minimumSystemVersion too high: $min_os'
+          "
 
-      - name: Package personal edition
+      - name: Package personal edition (client + r3 kernel)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -e
+          set -euo pipefail
           mkdir -p dist/CilantroTab-intel-personal
-          APP=$(ls -d target/release/bundle/macos/*.app)
+          APP=$(ls -d target/release/bundle/macos/*.app | head -n 1)
           ditto "$APP" "dist/CilantroTab-intel-personal/CilantroTab.app"
-          # 只打包客户端，包内不带内核 zip：已装内核不受影响，
-          # 新装走程序内按清单（150）下载或手动导入。
+          # 内核 zip 取 kernel150-result-r3 成品并核 SHA256（result.json）。
+          gh release download kernel150-result-r3 \
+            --pattern 'fingerprint-chromium-150.0.7871.186-x86_64.zip' \
+            --pattern 'result.json' --dir dist/kernel-dl
+          python3 - <<'PYEOF'
+          import hashlib, json, os
+          meta = json.load(open("dist/kernel-dl/result.json"))
+          fp = "dist/kernel-dl/" + meta["file"]
+          h = hashlib.sha256()
+          with open(fp, "rb") as f:
+              for chunk in iter(lambda: f.read(1 << 20), b""):
+                  h.update(chunk)
+          assert os.path.getsize(fp) == meta["size"], "kernel size mismatch"
+          assert h.hexdigest() == meta["sha256"], "kernel sha256 mismatch"
+          print("kernel verified:", meta["file"], meta["size"], meta["sha256"])
+          PYEOF
+          cp dist/kernel-dl/fingerprint-chromium-150.0.7871.186-x86_64.zip \
+            dist/CilantroTab-intel-personal/
           ls -la dist/CilantroTab-intel-personal
           ditto -c -k --keepParent dist/CilantroTab-intel-personal \
-            CilantroTab-v1.1.2-macos-intel-personal.zip
-          ls -la CilantroTab-v1.1.2-macos-intel-personal.zip
+            CilantroTab-v1.1.4-macos-intel-personal.zip
+          ls -la CilantroTab-v1.1.4-macos-intel-personal.zip
           gh release view intel-app-personal >/dev/null 2>&1 || \
             gh release create intel-app-personal \
               --title "CilantroTab Intel 个人版" \
-              --notes "Intel Mac 个人版：只含客户端，内核走程序内下载。自用，不分发。"
+              --notes "Intel Mac 个人版。自用，不分发。"
           gh release upload intel-app-personal \
-            CilantroTab-v1.1.2-macos-intel-personal.zip --clobber
-          gh release edit intel-app-personal \
-            --notes "Intel Mac 个人版：只含客户端，包内不再带内核 zip；已装的 150 内核不受影响，新装走程序内按清单下载或手动导入。本包修复删除环境 bug：删除环境同时删档案目录、编号只增不复用、启动清理无主目录，删后新建为空白环境，不再带回旧标签页/Cookie。含此前修复：Intl 语言泄漏、Mac 标题栏下移居中、新建环境 UA 报 Chrome 150（老环境仍 148 规则保身份）。自用，不分发。"
+            CilantroTab-v1.1.4-macos-intel-personal.zip --clobber
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: CilantroTab-macos-intel-personal
-          path: CilantroTab-v1.1.2-macos-intel-personal.zip
+          path: CilantroTab-v1.1.4-macos-intel-personal.zip
           if-no-files-found: error

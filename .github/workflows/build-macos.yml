@@ -1,0 +1,128 @@
+name: build-macos
+
+# macOS 双架构构建：推 v* 标签自编译自发布（与 build-windows /
+# build-linux 同模式），说明取仓内 .github/release-notes-v<版本>.md。
+# 不挂 push main：macOS runner 槽位有限，只在发版标签与手动触发时跑。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      # 一架构失败不取消另一架构，缺哪个包一眼可见。
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26-intel
+            arch: x64
+            file_arch: x86_64
+          - runner: macos-15
+            arch: arm64
+            file_arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Tauri CLI
+        # Pinned to the same version as build-windows; bump together.
+        run: npm i -g "@tauri-apps/cli@2.13.1"
+
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          conf_version=$(python3 -c "import json; print(json.load(open('crates/ct-app/tauri.conf.json'))['version'])")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ "$version" != "$conf_version" ]]; then
+              echo "tag v$version does not match tauri.conf.json version $conf_version" >&2
+              exit 1
+            fi
+          else
+            version="$conf_version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building CilantroTab v$version for macos-${{ matrix.arch }}"
+
+      - name: Tauri build
+        working-directory: crates/ct-app
+        run: tauri build
+
+      - name: Verify bundle and collect dmg
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          FILE_ARCH: ${{ matrix.file_arch }}
+        run: |
+          set -euo pipefail
+          app=$(ls -d target/release/bundle/macos/*.app | head -n 1)
+          test -d "$app"
+          echo "App bundle: $app"
+          # bundle 资源齐全（缺一即失败，不出残包）。
+          res="$app/Contents/Resources"
+          for f in kernel.json persona_catalog.json persona_catalog_150.json web/index.html web/app.js; do
+            if [[ ! -f "$res/$f" ]]; then
+              echo "missing bundle resource: $res/$f" >&2
+              exit 1
+            fi
+          done
+          # exe 存在、可执行、架构与目标一致。
+          exe_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          exe="$app/Contents/MacOS/$exe_name"
+          test -x "$exe"
+          file "$exe"
+          file "$exe" | grep -q "$FILE_ARCH"
+          # 最低系统版本已钉且不高于 13.7（tauri.conf.json 的
+          # bundle.macOS.minimumSystemVersion 须真正落进 Info.plist）。
+          min_os=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
+          echo "LSMinimumSystemVersion: $min_os"
+          python3 -c "
+          import sys
+          parts = [int(x) for x in '$min_os'.split('.')]
+          assert tuple(parts[:2]) <= (13, 7), 'minimumSystemVersion too high: $min_os'
+          "
+          dmg=$(ls target/release/bundle/dmg/*.dmg | head -n 1)
+          test -f "$dmg"
+          mkdir -p artifacts
+          cp "$dmg" "artifacts/CilantroTab-v${VERSION}-macos-${ARCH}.dmg"
+          ls -la artifacts
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CilantroTab-v${{ steps.ver.outputs.version }}-macos-${{ matrix.arch }}
+          path: artifacts/*
+          if-no-files-found: error
+
+      # 只挂资产、不发布：发布/latest 由 build-windows 负责（与
+      # build-linux 同分工）。双架构 job 并发建 Release 时靠
+      # view 兜底竞态；说明文件缺失则明确失败（发版前须先提交）。
+      - name: Attach the dmg to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          gh release view "v${VERSION}" >/dev/null 2>&1 \
+            || gh release create "v${VERSION}" --draft --title "v${VERSION}" \
+                 --notes-file ".github/release-notes-v${VERSION}.md" \
+            || gh release view "v${VERSION}" >/dev/null
+          gh release upload "v${VERSION}" \
+            "artifacts/CilantroTab-v${VERSION}-macos-${ARCH}.dmg" --clobber

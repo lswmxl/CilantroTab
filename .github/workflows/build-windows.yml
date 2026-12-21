@@ -3,6 +3,7 @@ name: build-windows
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -27,7 +28,10 @@ jobs:
 
       - name: Install Tauri CLI
         shell: pwsh
-        run: npm i -g "@tauri-apps/cli@^2"
+        # Pinned: crates/ct-app/windows/installer.nsi is a copy of this
+        # version's default NSIS template with one marked change; bump
+        # both together.
+        run: npm i -g "@tauri-apps/cli@2.13.1"
 
       - name: Tauri build
         working-directory: crates/ct-app
@@ -40,7 +44,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path artifacts | Out-Null
           $setup = Get-ChildItem -Path target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           if (-not $setup) { throw "NSIS setup exe not found" }
-          Copy-Item $setup.FullName "artifacts/CilantroTab-v1.1.2-windows-amd64-setup.exe"
+          Copy-Item $setup.FullName "artifacts/CilantroTab-v1.1.4-windows-amd64-setup.exe"
           if (-not (Test-Path target/release/ct-app.exe)) { throw "ct-app.exe not found" }
           New-Item -ItemType Directory -Force -Path portable | Out-Null
           Copy-Item target/release/ct-app.exe portable/CilantroTab.exe
@@ -48,21 +52,23 @@ jobs:
           Copy-Item -Recurse resources/web portable/web
           Copy-Item resources/kernel.json portable/kernel.json
           Copy-Item resources/persona_catalog.json portable/persona_catalog.json
-          Compress-Archive -Path portable/* -DestinationPath "artifacts/CilantroTab-v1.1.2-windows-amd64-portable.zip" -Force
+          Copy-Item resources/persona_catalog_150.json portable/persona_catalog_150.json
+          Compress-Archive -Path portable/* -DestinationPath "artifacts/CilantroTab-v1.1.4-windows-amd64-portable.zip" -Force
           Get-ChildItem artifacts
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CilantroTab-v1.1.2-windows-amd64
+          name: CilantroTab-v1.1.4-windows-amd64
           path: artifacts/*
           if-no-files-found: error
 
-      - name: Attach to the v1.1.2 release and publish it (manual runs only)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Attach to the v1.1.4 release and publish it (manual runs only)
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload v1.1.2 "artifacts/CilantroTab-v1.1.2-windows-amd64-setup.exe" "artifacts/CilantroTab-v1.1.2-windows-amd64-portable.zip" --clobber
-          gh release edit v1.1.2 --draft=false --latest
+          gh release view v1.1.4 *> $null; if ($LASTEXITCODE -ne 0) { gh release create v1.1.4 --draft --title v1.1.4 --notes-file .github/release-notes-v1.1.4.md; $global:LASTEXITCODE = 0 }
+          gh release upload v1.1.4 "artifacts/CilantroTab-v1.1.4-windows-amd64-setup.exe" "artifacts/CilantroTab-v1.1.4-windows-amd64-portable.zip" --clobber
+          gh release edit v1.1.4 --draft=false --latest

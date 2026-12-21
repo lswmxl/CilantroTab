@@ -47,7 +47,6 @@ pub fn build_args(
         ),
         format!("--fingerprint={}", py_str(&g("seed"))),
         format!("--fingerprint-platform={}", py_str(&g("platform"))),
-        format!("--fingerprint-gpu-rule={}", store::gpu_rule(tap)),
         format!("--lang={}", py_str(&g("language"))),
         format!("--timezone={}", py_str(&g("timezone"))),
         "--no-first-run".into(),
@@ -95,19 +94,11 @@ pub fn build_args(
         args.push("--disable-features=WebGPU".into());
         args.push("--disable-unsafe-webgpu".into());
     }
-    if truthy(&g("platform_version")) {
-        args.push(format!(
-            "--fingerprint-platform-version={}",
-            py_str(&g("platform_version"))
-        ));
+    if let Some(arg) = store::platform_version_arg(tap) {
+        args.push(arg);
     }
-    let bv_args = store::brand_version_args(tap);
-    if !bv_args.is_empty() {
-        // 150 环境：brand + brand-version 一起给，UA 报 Chrome 150
-        args.extend(bv_args);
-    } else if truthy(&g("brand")) {
-        args.push(format!("--fingerprint-brand={}", py_str(&g("brand"))));
-    }
+    // 品牌/UA 版本/gpu-rule 统一由 store 按已装内核版本门控
+    args.extend(store::brand_version_args(tap));
     let dpr_v = g("dpr");
     let dpr = if truthy(&dpr_v) {
         match py_float(&dpr_v) {
@@ -346,7 +337,7 @@ impl Launcher {
             None => return Err((409, "环境不存在".to_string())),
         };
         let tap_obj = tap.as_object().cloned().unwrap_or_default();
-        let exe = match crate::kernel::chrome_exe(&self.kernel.active()) {
+        let exe = match crate::kernel::installed_exe() {
             Some(e) => e,
             None => return Err((409, "内核未安装，请先下载或导入内核".to_string())),
         };

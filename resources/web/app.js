@@ -1,4 +1,27 @@
 "use strict";
+/* ---------------- 屏蔽网页快捷键（客户端窗口不是浏览器） ----------------
+   拦 F5 / F11 / F12、Ctrl+R/W/T/N/P/S/U、Alt+左右方向键、Ctrl +/-/0 缩放
+   （Cmd 同组一并拦）；Ctrl+C/V/X/A/Z 等编辑快捷键不拦。
+   捕获阶段拦截，先于页面其他 keydown 处理。 */
+document.addEventListener("keydown", function (e) {
+  var key = e.key || "";
+  var block = false;
+  if (key === "F5" || key === "F11" || key === "F12") {
+    block = true;
+  } else if (e.altKey && !e.ctrlKey && !e.metaKey &&
+      (key === "ArrowLeft" || key === "ArrowRight" || key === "Left" || key === "Right")) {
+    block = true;
+  } else if (e.ctrlKey || e.metaKey) {
+    var k = key.length === 1 ? key.toLowerCase() : key;
+    if ("rwtnpsu".indexOf(k) !== -1 || k === "+" || k === "=" || k === "-" || k === "_" || k === "0") {
+      block = true;
+    }
+  }
+  if (block) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 /* ---------------- API 令牌（主程序经 URL fragment 注入） ---------------- */
 window.CT_TOKEN = "";
 try {
@@ -25,7 +48,11 @@ let batchOpening = false;
 let kernelTimer = null;
 let kernelInfo = { version: "", size: 0, sources: [] };
 let kernelBoxOpen = false;
+let sbBoxOpen = false;
+let kernelPrevStatus = "";   // 上次内核状态，下载完成只在 busy→done 跳变时收起+提示一次
+let kernelWasBusy = false;
 let sysRec = 0;   // 系统建议同时打开上限（0 = 还不知道）
+let hostPlatform = "windows";   // 宿主机系统（/api/system 回填），新建环境默认模拟系统跟随它
 
 /* ---------------- 主题（右下角圆形按钮，太阳/月亮） ---------------- */
 const SUN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2" fill="currentColor" stroke="none"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M19.1 4.9l-1.7 1.7M6.6 17.4l-1.7 1.7"/></svg>`;
@@ -57,6 +84,7 @@ fetch("/api/ui-lang", { method: "POST", headers: { "Content-Type": "application/
 $("#langToggle").addEventListener("click", () => {
   setLang(getLang() === "zh" ? "en" : "zh", () => {
     refreshKernel(); refreshSingbox(); renderTaps(); refreshUpdates(); refreshApiToken();
+    labelPlatformOptions();
   });
 });
 
@@ -120,15 +148,29 @@ document.addEventListener("keydown", (e) => {
 async function refreshKernel() {
   const st = await api("/api/kernel/status");
   const pill = $("#kernelPill");
-  pill.textContent = st.installed ? t("kernelInstalled", { v: st.version }) : t("kernelMissing");
+  pill.textContent = st.installed ? t("kernelInstalled") : t("kernelMissing");
   pill.className = "pill " + (st.installed ? "ok" : "warn");
   const sb = $("#singboxPill");
-  sb.textContent = st.singbox ? t("sbReady", { v: st.singbox_version || "" }).replace("  ", " ") : t("sbMissing");
+  sb.textContent = st.singbox ? t("sbReady") : t("sbMissing");
+  const kv = $("#kernelVerLine");
+  if (kv) kv.textContent = st.installed ? t("curVer", { v: st.installed_version || st.version || "" }) + (st.version && st.installed_version && st.version !== st.installed_version ? " · " + t("availVer", { v: st.version }) : "") : t("notInstalledVer") + (st.version ? " · " + t("availVer", { v: st.version }) : "");
+  const sv = $("#sbVerLine");
+  if (sv) sv.textContent = st.singbox ? t("curVer", { v: st.singbox_version || "" }) : t("notInstalledVer");
   sb.className = "pill " + (st.singbox ? "ok" : "warn");
   const busy = ["downloading", "verifying", "extracting"].includes(st.status);
+  if (busy) kernelWasBusy = true;
+  // 下载/安装刚完成（状态跳变到 done）：自动收起导入栏，toast 只弹一次。
+  // 之后用户再点状态行打开时 status 仍是 done，不会再被误收。
+  if (st.status === "done" && kernelPrevStatus !== "done" && st.installed && (kernelWasBusy || kernelBoxOpen)) {
+    kernelBoxOpen = false;
+    kernelWasBusy = false;
+    toast(t("kernelDone"));
+  }
+  kernelPrevStatus = st.status;
   kernelInfo = { version: st.version, size: st.size, sources: st.sources };
   $("#kernelBox").classList.toggle("hidden", st.installed && !busy && !kernelBoxOpen);
-  $("#btnDownload").disabled = busy;
+  // st.version 为空 = 清单无本平台可用内核，下载按钮禁用（手动导入仍可用）。
+  $("#btnDownload").disabled = busy || !st.version;
   if (!st.installed || busy || kernelBoxOpen) {
     const wrap = $("#dlWrap"), bar = $("#dlBar"), txt = $("#dlText"), err = $("#kernelErr");
     if (st.status === "downloading" || st.status === "verifying" || st.status === "extracting") {
@@ -146,7 +188,6 @@ async function refreshKernel() {
       if (kernelTimer) { clearInterval(kernelTimer); kernelTimer = null; }
       if (st.status === "error") { err.textContent = t("dlFailed", { e: st.error }); err.classList.remove("hidden"); }
       else err.classList.add("hidden");
-      if (st.status === "done") { toast(t("kernelDone")); refreshKernel(); }
     }
   }
 }
@@ -178,6 +219,7 @@ async function importKernelFile(file) {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error);
     toast(t("kernelImported"));
+    kernelBoxOpen = false;   // 导入成功自动收起导入栏
     refreshKernel();
   } catch (e) { toast(t("importFailed", { e: e.message }), 5000); }
 }
@@ -188,7 +230,7 @@ let sbTimer = null;
 async function refreshSingbox() {
   let st;
   try { st = await api("/api/singbox/status"); } catch (e) { return; }
-  $("#sbBox").classList.toggle("hidden", st.installed && !st.busy);
+  $("#sbBox").classList.toggle("hidden", st.installed && !st.busy && !sbBoxOpen);
   const wrap = $("#sbDlWrap"), bar = $("#sbBar"), txt = $("#sbDlText"), err = $("#sbErr");
   const busyPhases = ["checking", "downloading", "verifying"];
   if (busyPhases.includes(st.phase) || st.phase === "done") {
@@ -209,9 +251,21 @@ async function refreshSingbox() {
   else err.classList.add("hidden");
   $("#btnSbDownload").disabled = !!st.busy;
   if (st.busy) { if (!sbTimer) sbTimer = setInterval(refreshSingbox, 800); }
-  else if (sbTimer) { clearInterval(sbTimer); sbTimer = null; if (st.phase === "done") { toast(t("sbDone", { v: st.version })); refreshKernel(); } }
+  else if (sbTimer) {
+    clearInterval(sbTimer); sbTimer = null;
+    if (st.phase === "done") {
+      toast(t("sbDone", { v: st.version }));
+      sbBoxOpen = false;   // 下载成功自动收起导入栏
+      $("#sbBox").classList.toggle("hidden", !!st.installed);
+      refreshKernel();
+    }
+  }
 }
 
+$("#singboxPill").addEventListener("click", () => {
+  sbBoxOpen = !sbBoxOpen;
+  refreshSingbox();
+});
 $("#btnSbDownload").addEventListener("click", async () => {
   const ok = await showConfirm({
     title: t("sbDlTitle"),
@@ -237,6 +291,7 @@ $("#sbImportFile").addEventListener("change", async (ev) => {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error);
     toast(t("sbImported") + (data.data.version ? (getLang() === "zh" ? `（${data.data.version}）` : ` (${data.data.version})`) : ""));
+    sbBoxOpen = false;   // 导入成功自动收起导入栏
     refreshSingbox();
     refreshKernel();
   } catch (e) { toast(t("importFailed", { e: e.message }), 5000); }
@@ -332,7 +387,9 @@ function updX(kind, version) {
    点击经服务端在系统浏览器打开 GitHub 发布页（程序更新不再用侧栏提示框）。 */
 function renderVerBar(u) {
   if (!u || !u.app) return;
-  $("#verLabel").textContent = t("verLabel", { v: u.app.current || "" });
+  const label = $("#verLabel");
+  label.textContent = t("verLabel", { v: u.app.current || "" });
+  label.title = t("verSiteTip");
   const link = $("#verUpdate");
   if (u.app.available) {
     link.textContent = t("verUpdate");
@@ -342,6 +399,12 @@ function renderVerBar(u) {
     link.classList.add("hidden");
   }
 }
+
+/* 版本标签点击经服务端在系统浏览器打开官网（地址服务端写死白名单） */
+$("#verLabel").addEventListener("click", async () => {
+  try { await api("/api/site/open", { method: "POST", body: "{}" }); }
+  catch (e) { toast(e.message, 4500); }
+});
 
 $("#verUpdate").addEventListener("click", async (ev) => {
   ev.preventDefault();
@@ -540,10 +603,10 @@ function renderTaps() {
   const running = taps.filter(e => e.running).length;
   const rt = $("#runText");
   if (running && sysRec && running > sysRec) {
-    rt.textContent = t("overLimit", { n: running, m: sysRec });
+    rt.textContent = " · " + t("overLimit", { n: running, m: sysRec });
     rt.className = "over";
   } else {
-    rt.textContent = running ? t("runningN", { n: running }) : "";
+    rt.textContent = running ? " · " + t("runningN", { n: running }) : "";
     rt.className = "muted";
   }
   for (const id of [...selected]) if (!taps.some(e => e.id === id)) selected.delete(id);
@@ -1033,6 +1096,40 @@ $("#labelOk").addEventListener("click", async () => {
 
 /* ---------------- 编辑器 ---------------- */
 let _editSnapshot = null;   // 编辑模式打开时的字段快照（JSON 串），保存时比对有没有改动
+let _editorIsNew = false;   // 新建表单才自动调字体噪声；编辑存量只提示不动已存值
+let _platformMismatch = false;   // 上一次模拟系统是否与宿主机不一致（只在跳变时自动开关字体噪声）
+let _fontAutoOff = false;   // 字体噪声是被跨系统自动关的（改回一致时才恢复，用户手动关的不恢复）
+
+/* 模拟系统下拉：宿主机那项标「（推荐）」 */
+function labelPlatformOptions() {
+  const sel = $("#f_platform");
+  if (!sel) return;
+  for (let i = 0; i < sel.options.length; i++) {
+    const o = sel.options[i];
+    o.textContent = o.value + (o.value === hostPlatform ? t("platformRecommended") : "");
+  }
+}
+/* 跨系统黄色提示（不拦截）；新建表单字体噪声旁的原因注明 */
+function updatePlatformHint() {
+  const mismatch = $("#f_platform").value !== hostPlatform;
+  $("#platformWarn").classList.toggle("hidden", !mismatch);
+  $("#fontCrossNote").classList.toggle("hidden", !(mismatch && _editorIsNew));
+  return mismatch;
+}
+$("#f_platform").addEventListener("change", () => {
+  const mismatch = updatePlatformHint();
+  if (_editorIsNew && mismatch !== _platformMismatch) {
+    const font = $("#f_noise_font");
+    if (mismatch) {
+      // 跨系统新建：字体噪声默认关，防缺字方框；用户之后手动打开不拦截
+      if (font.checked) { font.checked = false; _fontAutoOff = true; }
+    } else if (_fontAutoOff) {
+      font.checked = true;
+      _fontAutoOff = false;
+    }
+  }
+  _platformMismatch = mismatch;
+});
 function openEditor(tap) {
   $("#modalTitle").textContent = tap ? t("modalEdit", { id: tap.id }) : t("modalCreate");
   $("#f_id").value = tap ? tap.id : "";
@@ -1044,7 +1141,7 @@ function openEditor(tap) {
   loadLabels();
   $("#f_note").value = tap ? (tap.note || "") : "";
   $("#f_seed").value = tap ? tap.seed : "";
-  $("#f_platform").value = tap ? tap.platform : "windows";
+  $("#f_platform").value = tap ? tap.platform : hostPlatform;
   $("#f_platform_version").value = tap ? (tap.platform_version || "") : "";
   $("#f_brand").value = tap ? tap.brand : "Chrome";
   $("#f_language").value = tap ? (tap.language || "en-US") : "en-US";
@@ -1077,6 +1174,10 @@ function openEditor(tap) {
   setFollow("lang", tap ? !!tap.lang_follow : true);
   setFollow("tz", tap ? !!tap.tz_follow : true);
   $("#canvasWarn").classList.toggle("hidden", $("#f_noise_canvas").checked);
+  _editorIsNew = !tap;
+  _fontAutoOff = false;
+  labelPlatformOptions();
+  _platformMismatch = updatePlatformHint();
   $("#proxyCheckMsg").textContent = "";
   const xi = $("#exitInfo");
   if (tap && tap.exit) {
@@ -1369,6 +1470,8 @@ async function refreshSystem() {
   try {
     const s = await api("/api/system");
     sysRec = s.recommended || 0;
+    if (s.host_platform) hostPlatform = s.host_platform;
+    labelPlatformOptions();
     renderTaps();
   } catch (e) { /* 静默 */ }
 }

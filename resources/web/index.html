@@ -49,10 +49,11 @@
     <section id="kernelBox" class="kernel-banner hidden">
       <div class="kb-text">
         <strong data-i18n="installKernel"></strong>
+        <div id="kernelVerLine" class="muted small"></div>
       </div>
       <div class="kb-actions">
         <button id="btnDownload" class="primary" data-i18n="download"></button>
-        <label class="ghost-btn"><span data-i18n="importZip"></span><input id="importFile" type="file" accept=".zip,.dmg,.xz" hidden></label>
+        <label class="ghost-btn"><span data-i18n="importZip"></span><input id="importFile" type="file" accept=".zip,.dmg,.xz,.gz,.tgz,.txz" hidden></label>
       </div>
       <div id="dlWrap" class="hidden">
         <div class="progress"><div id="dlBar"></div></div>
@@ -64,6 +65,7 @@
     <section id="sbBox" class="kernel-banner hidden">
       <div class="kb-text">
         <strong data-i18n="installSingbox"></strong>
+        <div id="sbVerLine" class="muted small"></div>
       </div>
       <div class="kb-actions">
         <button id="btnSbDownload" class="primary" data-i18n="download"></button>
@@ -102,9 +104,8 @@
     </section>
 
     <footer class="footbar">
-      <span id="totalText"></span>
+      <span id="totalText"></span><span id="runText" class="muted"></span>
       <span class="spacer"></span>
-      <span id="runText" class="muted"></span>
     </footer>
   </main>
 </div>
@@ -130,7 +131,8 @@
           <input id="f_seed" type="number" data-i18n-ph="phSeed">
         </div>
         <div class="fld"><span data-i18n="fPlatform"></span>
-          <select id="f_platform"><option>windows</option><option>macos</option><option>linux</option></select>
+          <select id="f_platform"><option value="windows">windows</option><option value="macos">macos</option><option value="linux">linux</option></select>
+          <div id="platformWarn" class="small warn hidden" data-i18n="platformCrossWarn"></div>
         </div>
         <div class="fld"><span data-i18n="fPlatformVer"></span><input id="f_platform_version" data-i18n-ph="phPlatformVer"></div>
         </div>
@@ -785,6 +787,7 @@
             <label class="chk"><input type="checkbox" id="f_noise_audio" checked> AudioContext</label>
             <label class="chk"><input type="checkbox" id="f_noise_clientrects" checked> ClientRects</label>
             <label class="chk"><input type="checkbox" id="f_noise_font" checked> <span data-i18n="noiseFont"></span></label>
+            <div id="fontCrossNote" class="small warn hidden" data-i18n="fontCrossNote"></div>
             <div id="canvasWarn" class="small warn hidden" data-i18n="canvasWarn"></div>
           </div>
           <div class="adv-fields">

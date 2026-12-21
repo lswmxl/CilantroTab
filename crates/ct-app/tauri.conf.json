@@ -1,1 +1,41 @@
-{"$schema":"https://schema.tauri.app/config/2","app":{"security":{"csp":null},"windows":[]},"build":{"frontendDist":"ui"},"bundle":{"active":true,"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"],"resources":{"../../resources/kernel.json":"kernel.json","../../resources/persona_catalog.json":"persona_catalog.json","../../resources/web":"web"},"targets":"all"},"identifier": "github.cilantropu.cilantrotab","productName":"CilantroTab","version":"1.1.2"}
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "security": {
+      "csp": null
+    },
+    "windows": []
+  },
+  "build": {
+    "frontendDist": "ui"
+  },
+  "bundle": {
+    "active": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "resources": {
+      "../../resources/kernel.json": "kernel.json",
+      "../../resources/persona_catalog.json": "persona_catalog.json",
+      "../../resources/persona_catalog_150.json": "persona_catalog_150.json",
+      "../../resources/web": "web"
+    },
+    "targets": "all",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "template": "./windows/installer.nsi"
+      }
+    }
+  },
+  "identifier": "github.cilantropu.cilantrotab",
+  "productName": "CilantroTab",
+  "version": "1.1.4"
+}

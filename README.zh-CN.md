@@ -108,14 +108,14 @@ tauri build
 
 输出：`target\release\bundle\` 下的 NSIS 安装版与主程序。绿色版把 `resources\web`、`resources\kernel.json`、`resources\persona_catalog.json` 放到主程序旁，再加一个空的 `portable.txt` 即可。
 
-**macOS**——另需 Xcode 命令行工具（`xcode-select --install`）。Apple 芯片与 Intel Mac 均在本机原生构建：
+**macOS**——Apple 芯片与 Intel 均支持，按架构分开出 `.dmg`（Apple 芯片选 `macos-arm64`，Intel 选 `macos-x64`）。从源码构建另需 Xcode 命令行工具（`xcode-select --install`），两个架构均在本机原生构建：
 
 ```
 cd crates/ct-app
 tauri build
 ```
 
-输出：`target/release/bundle/` 下的应用与 `.dmg`。Apple 芯片使用上游 arm64 指纹内核，应用首次运行时自动下载；上游不提供 Intel（x86_64）版 macOS 内核。
+输出：`target/release/bundle/` 下的应用与 `.dmg`。与本机架构匹配的指纹内核在首次运行时自动下载（SHA256 校验），也可随时手动导入内核包。
 
 **Linux**——Debian/Ubuntu 系先装 Tauri 系统库：
 
@@ -127,9 +127,9 @@ tauri build
 
 加 `--no-bundle` 只出主程序，绿色版组装方式同 Windows。
 
-**GitHub Actions**：官方 Windows 与 Linux 构建也可在 Actions 页手动触发（`build-windows` / `build-linux`）；手动触发的 Windows 构建会把输出挂到对应版本的 Release。
+**GitHub Actions**：官方 Windows、Linux 与 macOS 构建也可在 Actions 页手动触发（`build-windows` / `build-linux` / `build-macos`）；手动触发的 Windows 构建会把输出挂到对应版本的 Release。
 
-> 构建未做代码签名：Windows 首次运行可能出现 SmartScreen 提示，选「更多信息 → 仍要运行」即可；macOS 首次打开请用右键 → 打开。
+> 构建未做代码签名：Windows 首次运行可能出现 SmartScreen 提示，选「更多信息 → 仍要运行」即可；macOS 首次打开请用右键 → 打开，macOS 15 及以后若仍被 Gatekeeper 拦截，到「系统设置 → 隐私与安全性」里点「仍要打开」。
 
 </details>
 

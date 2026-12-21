@@ -18,6 +18,26 @@ pub fn platform_key() -> &'static str {
     }
 }
 
+/// 内核清单（kernel.json platforms）选择键：macOS 按架构分
+/// macos-arm64 / macos-x64（两架构内核包不通用），其余平台与
+/// platform_key 一致。注意与 platform_key 分工不同——后者是
+/// 「宿主机系统」语义（模拟系统推荐、sing-box 资产、exe 名），
+/// 在 Mac 上恒为 "macos"，不能拿清单键去对模拟系统选项。
+pub fn kernel_platform_key() -> &'static str {
+    kernel_platform_key_for(platform_key(), std::env::consts::ARCH)
+}
+
+pub fn kernel_platform_key_for(os: &str, arch: &str) -> &'static str {
+    match os {
+        "macos" => match arch {
+            "aarch64" | "arm64" => "macos-arm64",
+            _ => "macos-x64",
+        },
+        "windows" => "windows",
+        _ => "linux",
+    }
+}
+
 fn exe_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -208,4 +228,27 @@ pub fn singbox_bin() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kernel_key_splits_macos_by_arch_only() {
+        assert_eq!(kernel_platform_key_for("macos", "aarch64"), "macos-arm64");
+        assert_eq!(kernel_platform_key_for("macos", "arm64"), "macos-arm64");
+        assert_eq!(kernel_platform_key_for("macos", "x86_64"), "macos-x64");
+        // 非 Mac 保持原键，不分架构。
+        assert_eq!(kernel_platform_key_for("windows", "x86_64"), "windows");
+        assert_eq!(kernel_platform_key_for("windows", "aarch64"), "windows");
+        assert_eq!(kernel_platform_key_for("linux", "x86_64"), "linux");
+        assert_eq!(kernel_platform_key_for("linux", "aarch64"), "linux");
+        // 本机：清单键与宿主机键只在 macOS 上不同。
+        if platform_key() == "macos" {
+            assert!(kernel_platform_key().starts_with("macos-"));
+        } else {
+            assert_eq!(kernel_platform_key(), platform_key());
+        }
+    }
 }

@@ -1,8 +1,10 @@
 name: build-linux
 
 # 仅手动触发：Linux 便携包（tar.gz）单独构建；手动运行时把产物
-# 直接补挂到 v1.1.2 Release（与 Windows 包同名规则）。
+# 直接补挂到 v1.1.4 Release（与 Windows 包同名规则）。
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -48,18 +50,21 @@ jobs:
           cp -r resources/web portable/web
           cp resources/kernel.json portable/kernel.json
           cp resources/persona_catalog.json portable/persona_catalog.json
+          cp resources/persona_catalog_150.json portable/persona_catalog_150.json
           mkdir -p artifacts
-          tar -czf "artifacts/CilantroTab-v1.1.2-linux-amd64.tar.gz" -C portable .
+          tar -czf "artifacts/CilantroTab-v1.1.4-linux-amd64.tar.gz" -C portable .
           ls -la artifacts
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CilantroTab-v1.1.2-linux-amd64
+          name: CilantroTab-v1.1.4-linux-amd64
           path: artifacts/*
           if-no-files-found: error
 
-      - name: Attach the tarball to the v1.1.2 release
+      - name: Attach the tarball to the v1.1.4 release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload v1.1.2 "artifacts/CilantroTab-v1.1.2-linux-amd64.tar.gz" --clobber
+        run: |
+          gh release view v1.1.4 >/dev/null 2>&1 || gh release create v1.1.4 --draft --title v1.1.4 --notes-file .github/release-notes-v1.1.4.md || gh release view v1.1.4 >/dev/null
+          gh release upload v1.1.4 "artifacts/CilantroTab-v1.1.4-linux-amd64.tar.gz" --clobber

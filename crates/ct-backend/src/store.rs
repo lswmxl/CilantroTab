@@ -23,6 +23,80 @@ pub fn host_platform() -> &'static str {
     crate::paths::platform_key()
 }
 
+/// 宿主机 Windows build 号（RtlGetVersion，不受 GetVersionEx 兼容性谎报影响）。
+/// 非 Windows / 探测失败返回 None，调用方留空不传、绝不猜。
+pub fn host_windows_build() -> Option<u32> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::sync::OnceLock;
+        static BUILD: OnceLock<Option<u32>> = OnceLock::new();
+        *BUILD.get_or_init(|| {
+            #[link(name = "ntdll")]
+            unsafe extern "system" {
+                fn RtlGetVersion(info: *mut u8) -> i32;
+            }
+            // RTL_OSVERSIONINFOW 共 284 字节：size/major/minor/build 各 u32 在头部
+            let mut buf = [0u8; 284];
+            buf[0..4].copy_from_slice(&284u32.to_le_bytes());
+            let status = unsafe { RtlGetVersion(buf.as_mut_ptr()) };
+            if status != 0 {
+                return None;
+            }
+            let major = u32::from_le_bytes(buf[4..8].try_into().ok()?);
+            let build = u32::from_le_bytes(buf[12..16].try_into().ok()?);
+            if major == 10 && build > 0 {
+                Some(build)
+            } else {
+                None
+            }
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// 有效系统版本解析（纯函数，启动/量测/体检三路共用）：
+/// 手填非空永远优先；留空且模拟系统=宿主机时跟随——Win10 宿主机
+/// （build<22000）传 "10"，Win11 维持留空（内核默认即 Win11 24H2，
+/// 不传未经验证的 "11"）；macOS 内核接受的版本格式未确认，留空不传；
+/// Linux 本常为空，留空不传；跨系统留空不传；探测失败留空不传。
+pub fn resolve_platform_version(
+    platform: &str,
+    manual: &str,
+    host: &str,
+    host_build: Option<u32>,
+) -> Option<String> {
+    let manual = manual.trim();
+    if !manual.is_empty() {
+        return Some(manual.to_string());
+    }
+    if platform != host {
+        return None;
+    }
+    match platform {
+        "windows" => match host_build {
+            Some(b) if b < 22000 => Some("10".to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 环境的有效系统版本（按当前宿主机解析）。
+pub fn effective_platform_version(tap: &Map<String, Value>) -> Option<String> {
+    let platform = str_or(tap.get("platform").unwrap_or(&Value::Null), "");
+    let manual = str_or(tap.get("platform_version").unwrap_or(&Value::Null), "");
+    resolve_platform_version(&platform, &manual, host_platform(), host_windows_build())
+}
+
+/// --fingerprint-platform-version 参数（无有效版本时 None，三路共用）。
+pub fn platform_version_arg(tap: &Map<String, Value>) -> Option<String> {
+    effective_platform_version(tap)
+        .map(|v| format!("--fingerprint-platform-version={}", v))
+}
+
 fn defaults() -> Map<String, Value> {
     let mut m = Map::new();
     let mut ins = |k: &str, v: Value| {
@@ -35,7 +109,7 @@ fn defaults() -> Map<String, Value> {
     ins("favorite", json!(false));
     ins("last_opened", json!(0));
     ins("seed", json!(0));
-    ins("platform", json!("windows"));
+    ins("platform", json!(host_platform()));
     ins("platform_version", json!(""));
     ins("brand", json!("Chrome"));
     ins("language", json!("en-US"));
@@ -74,24 +148,38 @@ pub fn gpu_rule(tap: &Map<String, Value>) -> i64 {
     }
 }
 
-/// 150 规则环境的 UA 版本参数：内核补丁的 UA 版本表写死 148，
-/// 150 环境须显式带 --fingerprint-brand-version 才报 Chrome 150；
-/// 148 环境不带，继续报 148 保身份。仅 Chrome（或未设 brand 的默认情形）；
-/// Edge/Opera/Vivaldi 不带（Edge 版本表仍 148，另行处理）。
-/// 内核只在同时带 --fingerprint-brand=chrome 时认 brand-version，故两参数一起给。
+/// 品牌与 UA 版本参数（启动/量测/健康检查三路共用）。
+/// 门控：已装内核不是 150.x 时只带品牌本身、不带 gpu-rule/brand-version，
+/// 老实报 148（UA 报 150 而引擎 148 会被特性检测识破）。
+/// 已装 150 时：老环境 gpu-rule=148 保硬件身份、UA 随内核升 150
+/// （真人硬件不变升级浏览器）；新环境 gpu-rule=150。
+/// Chrome 带构建号 150.0.7871.186；Edge 带真实 Edge 版本 150.0.4078.48
+/// （补丁语义：--fingerprint-brand=edge 时 brand-version 即 Edg/ 后缀与
+/// Client Hints 的 Edge 版本）；Opera/Vivaldi 补丁无默认版本表、
+/// 无可核实的对应真实版本，只带品牌不带版本。
 pub fn brand_version_args(tap: &Map<String, Value>) -> Vec<String> {
-    if gpu_rule(tap) != 150 {
-        return Vec::new();
-    }
+    brand_version_args_for(tap, crate::kernel::installed_is_150())
+}
+
+pub fn brand_version_args_for(tap: &Map<String, Value>, kernel_is_150: bool) -> Vec<String> {
     let brand = tap.get("brand").and_then(|v| v.as_str()).unwrap_or("");
-    if brand.is_empty() || brand.eq_ignore_ascii_case("chrome") {
-        vec![
-            "--fingerprint-brand=Chrome".to_string(),
-            "--fingerprint-brand-version=150.0.7871.186".to_string(),
-        ]
-    } else {
-        Vec::new()
+    if !kernel_is_150 {
+        if brand.is_empty() {
+            return Vec::new();
+        }
+        return vec![format!("--fingerprint-brand={}", brand)];
     }
+    let mut args = vec![format!("--fingerprint-gpu-rule={}", gpu_rule(tap))];
+    if brand.is_empty() || brand.eq_ignore_ascii_case("chrome") {
+        args.push("--fingerprint-brand=Chrome".to_string());
+        args.push("--fingerprint-brand-version=150.0.7871.186".to_string());
+    } else if brand.eq_ignore_ascii_case("edge") {
+        args.push("--fingerprint-brand=Edge".to_string());
+        args.push("--fingerprint-brand-version=150.0.4078.48".to_string());
+    } else {
+        args.push(format!("--fingerprint-brand={}", brand));
+    }
+    args
 }
 
 /// 内核进程的区域环境变量：Intl API 的默认区域取 ICU 默认值，
@@ -787,25 +875,79 @@ mod tests {
     }
 
     #[test]
-    fn brand_version_args_follow_gpu_rule() {
-        // 存量/148 环境不带，UA 继续报 148
-        assert!(brand_version_args(&Map::new()).is_empty());
+    fn platform_version_follows_host_when_blank() {
+        // 手填永远优先（含跨系统）
+        assert_eq!(
+            resolve_platform_version("windows", "10", "windows", Some(26100)),
+            Some("10".to_string())
+        );
+        assert_eq!(
+            resolve_platform_version("linux", "6.1", "windows", Some(19045)),
+            Some("6.1".to_string())
+        );
+        // Win10 宿主机留空 -> 10；Win11 留空 -> 不传（内核默认）
+        assert_eq!(
+            resolve_platform_version("windows", "", "windows", Some(19045)),
+            Some("10".to_string())
+        );
+        assert_eq!(
+            resolve_platform_version("windows", "", "windows", Some(26100)),
+            None
+        );
+        // 探测失败 -> 不传，绝不猜
+        assert_eq!(resolve_platform_version("windows", "", "windows", None), None);
+        // 跨系统留空 -> 不跟随
+        assert_eq!(
+            resolve_platform_version("windows", "", "linux", None),
+            None
+        );
+        assert_eq!(
+            resolve_platform_version("macos", "", "windows", Some(19045)),
+            None
+        );
+        // Linux / macOS 同系统留空 -> 不传（mac 格式未确认）
+        assert_eq!(resolve_platform_version("linux", "", "linux", None), None);
+        assert_eq!(resolve_platform_version("macos", "", "macos", None), None);
+        // 新建默认模拟系统 = 宿主机
+        assert_eq!(
+            defaults().get("platform"),
+            Some(&json!(host_platform()))
+        );
+    }
+
+    #[test]
+    fn brand_version_args_gated_by_installed_kernel() {
         let mut m = Map::new();
         m.insert("gpu_rule".into(), json!(148));
         m.insert("brand".into(), json!("Chrome"));
-        assert!(brand_version_args(&m).is_empty());
-        // 150 + Chrome 带 150 版本；未设 brand 同样带
-        m.insert("gpu_rule".into(), json!(150));
-        let args = brand_version_args(&m);
-        assert!(args.iter().any(|a| a == "--fingerprint-brand=Chrome"));
+        // 148 内核：不带 gpu-rule/brand-version，只带品牌，老实报 148
+        assert_eq!(
+            brand_version_args_for(&m, false),
+            vec!["--fingerprint-brand=Chrome".to_string()]
+        );
+        assert!(brand_version_args_for(&Map::new(), false).is_empty());
+        // 150 内核 + 老环境：GPU 148 档保硬件身份，UA 升 150
+        let args = brand_version_args_for(&m, true);
+        assert!(args.iter().any(|a| a == "--fingerprint-gpu-rule=148"));
         assert!(args
             .iter()
             .any(|a| a == "--fingerprint-brand-version=150.0.7871.186"));
-        m.remove("brand");
-        assert_eq!(brand_version_args(&m).len(), 2);
-        // 150 + Edge 不带
+        // 150 内核 + 新环境：GPU 150 档
+        m.insert("gpu_rule".into(), json!(150));
+        assert!(brand_version_args_for(&m, true)
+            .iter()
+            .any(|a| a == "--fingerprint-gpu-rule=150"));
+        // Edge 带真实 Edge 版本；Opera 只带品牌
         m.insert("brand".into(), json!("Edge"));
-        assert!(brand_version_args(&m).is_empty());
+        let args = brand_version_args_for(&m, true);
+        assert!(args.iter().any(|a| a == "--fingerprint-brand=Edge"));
+        assert!(args
+            .iter()
+            .any(|a| a == "--fingerprint-brand-version=150.0.4078.48"));
+        m.insert("brand".into(), json!("Opera"));
+        let args = brand_version_args_for(&m, true);
+        assert!(args.iter().any(|a| a == "--fingerprint-brand=Opera"));
+        assert!(!args.iter().any(|a| a.starts_with("--fingerprint-brand-version")));
     }
 
     #[test]

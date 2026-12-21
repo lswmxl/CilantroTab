@@ -108,14 +108,14 @@ tauri build
 
 Output: the NSIS installer and the app exe under `target\release\bundle\`. For a portable copy, place `resources\web`, `resources\kernel.json` and `resources\persona_catalog.json` next to the exe and add an empty `portable.txt`.
 
-**macOS** — also needs the Xcode Command Line Tools (`xcode-select --install`). Apple Silicon and Intel Macs both build natively:
+**macOS** — Apple Silicon and Intel are both supported, with a separate `.dmg` per architecture (`macos-arm64` for Apple Silicon, `macos-x64` for Intel). Building from source also needs the Xcode Command Line Tools (`xcode-select --install`); each architecture builds natively:
 
 ```
 cd crates/ct-app
 tauri build
 ```
 
-Output: the app and a `.dmg` under `target/release/bundle/`. Apple Silicon uses the upstream arm64 fingerprint kernel, which the app downloads on first run; upstream ships no Intel (x86_64) macOS kernel.
+Output: the app and a `.dmg` under `target/release/bundle/`. The fingerprint kernel matching your architecture is downloaded on first run (SHA256-verified); a kernel package can also be imported manually at any time.
 
 **Linux** — on Debian/Ubuntu, install the Tauri system libraries first:
 
@@ -127,9 +127,9 @@ tauri build
 
 Add `--no-bundle` to build just the binary, then assemble a portable copy the same way as on Windows.
 
-**GitHub Actions**: the official Windows and Linux builds can also be run manually from the Actions tab (`build-windows` / `build-linux`); a manual Windows run attaches its output to the matching release.
+**GitHub Actions**: the official Windows, Linux and macOS builds can also be run manually from the Actions tab (`build-windows` / `build-linux` / `build-macos`); a manual Windows run attaches its output to the matching release.
 
-> Builds are unsigned; Windows SmartScreen may warn on first run — choose "More info → Run anyway". On macOS, open the app the first time with right-click → Open.
+> Builds are unsigned; Windows SmartScreen may warn on first run — choose "More info → Run anyway". On macOS, open the app the first time with right-click → Open; on macOS 15 and later, if Gatekeeper still blocks it, go to System Settings → Privacy & Security and choose "Open Anyway".
 
 </details>
 

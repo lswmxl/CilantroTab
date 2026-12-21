@@ -204,5 +204,6 @@ pub fn system_info() -> Value {
         "disk_free_gb": round1(disk_free_gb),
         "recommended": recommended,
         "os": os_string(),
+        "host_platform": crate::paths::platform_key(),
     })
 }

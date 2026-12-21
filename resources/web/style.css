@@ -179,7 +179,7 @@ button { font: inherit; cursor: pointer; }
   font-size: 12px; padding: 5px 10px; border-radius: 999px;
   border: 1px solid var(--line); color: var(--muted); background: var(--panel2);
 }
-#kernelPill { cursor: pointer; }
+#kernelPill, #singboxPill { cursor: pointer; }
 .pill.ok { color: var(--green); border-color: rgba(53,195,116,.45); }
 .pill.warn { color: #e0a63f; border-color: rgba(224,166,63,.45); }
 .update-box { display: flex; flex-direction: column; gap: 6px; }
@@ -368,7 +368,8 @@ html[data-theme="light"] .ops button.danger:hover { color: #c62f27; }
   position: fixed; right: 22px; bottom: 31px; z-index: 200;
   font-size: 13px; line-height: 1; white-space: nowrap;
 }
-#verLabel { color: #e0a63f; }
+#verLabel { color: #e0a63f; cursor: pointer; }
+#verLabel:hover { text-decoration: underline; }
 #verUpdate { color: #00aaef; font-weight: 700; margin-left: 10px; text-decoration: none; }
 #verUpdate:hover { text-decoration: underline; }
 .fab-btn {
@@ -612,8 +613,7 @@ label select:disabled, label input:disabled, .fld select:disabled, .fld input:di
    页面框架不再自带圆角（否则四角露黑） */
 body.mac::before { border-radius: 0; box-shadow: none; }
 body.mac .tb-btns { display: none; }
-/* Overlay 下网页标题栏顶到窗口上沿，高 42px；内容区第一框上边线在
-   42 + layout 边框 1 + layout 上内边距 14 = 57px 处。品牌行高 24px，
-   padding-top 16.5px 使其中心落在 28.5px，正好是窗口顶到第一框
-   上边线的垂直中点；红绿灯中心约 17px，品牌居中横向不重叠。 */
-body.mac #titlebar { padding-left: 84px; flex: 0 0 42px; padding-top: 16.5px; align-items: start; }
+/* Overlay 下网页标题栏顶到窗口上沿，高 42px。品牌行高 24px，
+   padding-top 9px 使其中心落在 21px，即标题栏垂直中点；
+   红绿灯在左上，品牌横向不重叠。 */
+body.mac #titlebar { padding-left: 84px; flex: 0 0 42px; padding-top: 9px; align-items: start; }

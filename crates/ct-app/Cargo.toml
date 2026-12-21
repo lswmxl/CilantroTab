@@ -1,6 +1,6 @@
 [package]
 name = "ct-app"
-version = "1.1.2"
+version = "1.1.4"
 edition = "2021"
 description = "CilantroTab 桌面壳（Tauri 2）：进程内嵌 ct-backend，窗口控制走本地 HTTP 内部通道"
 build = "build.rs"

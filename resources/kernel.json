@@ -1,36 +1,53 @@
 {
  "exe_name": "chrome.exe",
- "file": "ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip",
+ "file": "fingerprint-chromium-150.0.7871.186-windows-x64.zip",
  "name": "fingerprint-chromium",
- "sha256": "9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579",
- "size": 189767686,
+ "sha256": "c4277669cd03f65289f02874f347eade699c2745c7d44ca1f2d04fbc1bf42179",
+ "size": 209165826,
  "sources": [
   {
-   "name": "个人版",
-   "url": "https://github.com/lswmxl/CilantroTab/releases/download/kernel150-result/{file}"
+   "name": "GitHub 直连",
+   "url": "https://github.com/CilantroPU/CilantroTab-Kernel/releases/download/150.0.7871.186/{file}"
+  },
+  {
+   "name": "公共镜像 gh-proxy",
+   "url": "https://gh-proxy.com/https://github.com/CilantroPU/CilantroTab-Kernel/releases/download/150.0.7871.186/{file}"
+  },
+  {
+   "name": "公共镜像 ghfast",
+   "url": "https://ghfast.top/https://github.com/CilantroPU/CilantroTab-Kernel/releases/download/150.0.7871.186/{file}"
   }
  ],
  "version": "150.0.7871.186",
  "kind": "zip",
  "platforms": {
   "windows": {
-   "file": "ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip",
-   "sha256": "9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579",
-   "size": 189767686,
+   "file": "fingerprint-chromium-150.0.7871.186-windows-x64.zip",
+   "sha256": "c4277669cd03f65289f02874f347eade699c2745c7d44ca1f2d04fbc1bf42179",
+   "size": 209165826,
    "exe_name": "chrome.exe",
    "kind": "zip"
   },
-  "macos": {
-   "file": "fingerprint-chromium-150.0.7871.186-x86_64.zip",
-   "sha256": "8ec251ccd44a7ad0d77aba1c06a94af6dcf96c7e6934b93533a772171619ac16",
-   "size": 170366615,
+  "macos-arm64": {
+   "file": "fingerprint-chromium-150.0.7871.186-macos-arm64.zip",
+   "sha256": "",
+   "size": 0,
    "exe_name": "Chromium",
-   "kind": "zip"
+   "kind": "zip",
+   "pending": true
+  },
+  "macos-x64": {
+   "file": "fingerprint-chromium-150.0.7871.186-macos-x64.zip",
+   "sha256": "",
+   "size": 0,
+   "exe_name": "Chromium",
+   "kind": "zip",
+   "pending": true
   },
   "linux": {
-   "file": "ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz",
-   "sha256": "70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4",
-   "size": 141269020,
+   "file": "fingerprint-chromium-150.0.7871.186-linux-x64.tar.xz",
+   "sha256": "b07dcd7114466fdc1af05ae2d00b281ffc1b8480ca591e02161a05740fe3b8b4",
+   "size": 153043612,
    "exe_name": "chrome",
    "kind": "tar.xz"
   }
