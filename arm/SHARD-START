@@ -1,1 +1,1 @@
-arm64 shard round start 2026-12-22 r28 (setup snapshot leg1 saved in r25; dispatch 404 in r26/r27 because workflow_dispatch-only workflow not on default branch; push trigger registers it)
+arm64 shard round start 2026-12-22 r29 (r28 shard+merge jobs all queued-cancelled 15min, no runner, snapshot leg1 intact; retrigger via SHARD-START only)
