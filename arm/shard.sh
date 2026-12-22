@@ -414,8 +414,13 @@ run_merge() {
   present_count="$(echo $present | wc -w | tr -d ' ')"
   log "shards present:$present ($present_count/4)"
   if [ "$present_count" -lt 1 ]; then
-    log "ERROR: no shards present; aborting merge, base untouched"
-    exit 1
+    # Runner scarcity can queued-cancel all 4 shards while the merge job
+    # still lands a runner (round 51001235790). Aborting would waste that
+    # runner; the merge compile phase below works on the untouched base
+    # snapshot alone, and the reduction gate still decides whether the
+    # result is kept, so a zero-shard merge is safe and productive.
+    log "WARN: no shards present; merge runner tail-compiles base alone"
+    echo "::warning::no shards present; tail-compiling base snapshot"
   fi
   # overlay changed files (same-name products from overlapping deps should
   # be identical; last writer wins)
