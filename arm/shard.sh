@@ -359,17 +359,34 @@ run_merge() {
   local dl="$WORK/.shard-dl"; rm -rf "$dl"; mkdir -p "$dl"
   # A shard runner can die mid-compile (run #3 shard 1: "hosted runner
   # lost communication"); its slice simply stays dirty for the next round.
-  # Merge whatever shards arrived (>=2) instead of wasting the whole round;
-  # the reduction gate below still decides whether the result is kept.
-  local n asset i ok present=""
+  # Merge whatever shards arrived (>=1) instead of wasting the whole round:
+  # macos-26 runner scarcity queued-cancelled 3 of 4 shards in round
+  # 50953279685, and the merge runner's own tail-compile phase makes even a
+  # single-shard merge productive. The reduction gate below still decides
+  # whether the result is kept.
+  # FALLBACK_ROUND: a previous round whose merge aborted (e.g. only one
+  # shard arrived under the old >=2 rule) leaves uploaded shard tarballs
+  # orphaned under its round id. Salvage them when this round's shard is
+  # missing, but only if their recorded base_leg matches the snapshot being
+  # merged, so a stale tarball can never overlay a newer leg.
+  local fallback_round="${FALLBACK_ROUND:-50953279685}"
+  local n asset i ok present="" salvaged
   for n in 0 1 2 3; do
     asset="shard-${ROUND_ID}-${n}.tar.zst"
-    ok=0
+    ok=0; salvaged=0
     for i in 1 2 3 4 5; do
       rm -f "$dl/$asset"
       if gh release download "$SHARDS_TAG" --repo "$REPO" --dir "$dl" --pattern "$asset"; then ok=1; break; fi
       log "download $asset failed (try $i)"; sleep 30
     done
+    if [ "$ok" != 1 ] && [ "$fallback_round" != "$ROUND_ID" ]; then
+      asset="shard-${fallback_round}-${n}.tar.zst"
+      rm -f "$dl/$asset"
+      if gh release download "$SHARDS_TAG" --repo "$REPO" --dir "$dl" --pattern "$asset"; then
+        ok=1; salvaged=1
+        log "shard $n missing this round; salvaging $asset from round $fallback_round"
+      fi
+    fi
     if [ "$ok" != 1 ]; then
       log "WARN: shard $n tarball missing (runner died?); merging without it"
       echo "::warning::shard $n missing; merging remaining shards"
@@ -381,14 +398,23 @@ run_merge() {
       echo "::warning::shard $n extract failed; merging remaining shards"
       continue
     fi
+    if [ "$salvaged" = 1 ]; then
+      local shard_base_leg
+      shard_base_leg="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_leg"])' "$dl/s$n/shard-result.json" 2>/dev/null || echo unknown)"
+      if [ "$shard_base_leg" != "$BASE_LEG" ]; then
+        log "WARN: salvaged shard $n base_leg=$shard_base_leg != base leg $BASE_LEG; discarding"
+        rm -rf "$dl/s$n"
+        continue
+      fi
+    fi
     present="$present $n"
     log "shard $n result: $(cat "$dl/s$n/shard-result.json" 2>/dev/null || echo unknown)"
   done
   local present_count
   present_count="$(echo $present | wc -w | tr -d ' ')"
   log "shards present:$present ($present_count/4)"
-  if [ "$present_count" -lt 2 ]; then
-    log "ERROR: only $present_count shard(s) present; aborting merge, base untouched"
+  if [ "$present_count" -lt 1 ]; then
+    log "ERROR: no shards present; aborting merge, base untouched"
     exit 1
   fi
   # overlay changed files (same-name products from overlapping deps should
