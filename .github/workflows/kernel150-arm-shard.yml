@@ -9,6 +9,14 @@ name: kernel150-arm-shard
 # round. Final round packages kernel150-result-arm64. See arm/shard.sh.
 
 on:
+  # Push trigger exists so the workflow registers: a workflow_dispatch-only
+  # workflow that is not on the default branch cannot be dispatched
+  # (404, runs r26/r27). Touch arm/SHARD-START to start a round manually;
+  # relay/merge dispatch subsequent rounds via workflow_dispatch.
+  push:
+    branches: [kernel150-arm]
+    paths:
+      - 'arm/SHARD-START'
   workflow_dispatch:
     inputs:
       mode:
