@@ -1,1 +1,1 @@
-arm64 shard round start 2026-12-22 r34 (leg2 snapshot remaining 36358; auto round 51001235790 shards+merge queued-cancelled 0 steps; zero-shard merge fix c39c48f in place; retrigger via SHARD-START only)
+arm64 shard round start 2026-12-22 r35 (leg2 snapshot remaining 36358; r34 51008052675 shard1 success 461066567B orphaned, merge queued-cancelled 18:35 CST; salvage fallback updated 1e9db56; retrigger via SHARD-START only)
