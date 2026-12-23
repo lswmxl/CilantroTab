@@ -364,13 +364,15 @@ run_merge() {
   # 50953279685, and the merge runner's own tail-compile phase makes even a
   # single-shard merge productive. The reduction gate below still decides
   # whether the result is kept.
-  # FALLBACK_ROUND: a previous round whose merge aborted (e.g. only one
-  # shard arrived under the old >=2 rule) leaves uploaded shard tarballs
-  # orphaned under its round id. Salvage them when this round's shard is
-  # missing, but only if their recorded base_leg matches the snapshot being
-  # merged, so a stale tarball can never overlay a newer leg.
-  local fallback_round="${FALLBACK_ROUND:-51246058338}"
-  local n asset i ok present="" salvaged
+  # FALLBACK_ROUND: previous rounds whose merge aborted or queued-cancelled
+  # leave uploaded shard tarballs orphaned under their round ids. Salvage
+  # them when this round's shard is missing, but only if their recorded
+  # base_leg matches the snapshot being merged, so a stale tarball can never
+  # overlay a newer leg. Comma-separated list, newest first: round
+  # 51281369975 shard2 and round 51246058338 shard3 both sit on leg5 after
+  # their merges queued-cancelled, so salvage both.
+  local fallback_rounds="${FALLBACK_ROUND:-51281369975,51246058338}"
+  local n asset i ok present="" salvaged fb
   for n in 0 1 2 3; do
     asset="shard-${ROUND_ID}-${n}.tar.zst"
     ok=0; salvaged=0
@@ -379,13 +381,17 @@ run_merge() {
       if gh release download "$SHARDS_TAG" --repo "$REPO" --dir "$dl" --pattern "$asset"; then ok=1; break; fi
       log "download $asset failed (try $i)"; sleep 30
     done
-    if [ "$ok" != 1 ] && [ "$fallback_round" != "$ROUND_ID" ]; then
-      asset="shard-${fallback_round}-${n}.tar.zst"
-      rm -f "$dl/$asset"
-      if gh release download "$SHARDS_TAG" --repo "$REPO" --dir "$dl" --pattern "$asset"; then
-        ok=1; salvaged=1
-        log "shard $n missing this round; salvaging $asset from round $fallback_round"
-      fi
+    if [ "$ok" != 1 ]; then
+      for fb in ${fallback_rounds//,/ }; do
+        [ "$fb" = "$ROUND_ID" ] && continue
+        asset="shard-${fb}-${n}.tar.zst"
+        rm -f "$dl/$asset"
+        if gh release download "$SHARDS_TAG" --repo "$REPO" --dir "$dl" --pattern "$asset"; then
+          ok=1; salvaged=1
+          log "shard $n missing this round; salvaging $asset from round $fb"
+          break
+        fi
+      done
     fi
     if [ "$ok" != 1 ]; then
       log "WARN: shard $n tarball missing (runner died?); merging without it"
