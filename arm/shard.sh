@@ -369,7 +369,7 @@ run_merge() {
   # orphaned under its round id. Salvage them when this round's shard is
   # missing, but only if their recorded base_leg matches the snapshot being
   # merged, so a stale tarball can never overlay a newer leg.
-  local fallback_round="${FALLBACK_ROUND:-51194573908}"
+  local fallback_round="${FALLBACK_ROUND:-51246058338}"
   local n asset i ok present="" salvaged
   for n in 0 1 2 3; do
     asset="shard-${ROUND_ID}-${n}.tar.zst"
