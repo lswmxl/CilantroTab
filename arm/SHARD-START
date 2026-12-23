@@ -1,1 +1,1 @@
-arm64 shard round start 2026-12-24 (leg6 snapshot remaining 11336; round 51364497201 shard1 success, shards 0/2/3 + merge queued-cancelled; salvage fallback 51364497201 shard1 leg6; retrigger via SHARD-START)
+arm64 shard round start 2026-12-24 (leg7 snapshot remaining 9314; round 51432523079 shard1 success tarball 69166142B, shards 0/2/3 + merge queued-cancelled; salvage fallback 51432523079 shard1 leg7; retrigger via SHARD-START)
