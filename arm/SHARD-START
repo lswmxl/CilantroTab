@@ -1,1 +1,1 @@
-arm64 shard round start 2026-12-24 18:37 CST (leg7 snapshot remaining 9314; round 51560343015 all 4 shards queue-cancelled 18:11 CST 0 steps, merge queue-cancelled 18:26 CST 0 steps; salvage fallback 51515126128,51495526709,51465295029,51432523079 leg7 unchanged; retrigger via SHARD-START)
+arm64 shard round start 2026-12-25 03:22 CST (leg9 snapshot remaining 450; round 51640191585 shard0 success 02:04-02:57 CST, shards 1/2/3 queue-cancelled 02:19 CST, merge queue-cancelled 03:12 CST 0 steps; salvage fallback prepended 51640191585 leg9; retrigger via SHARD-START)
