@@ -369,10 +369,10 @@ run_merge() {
   # them when this round's shard is missing, but only if their recorded
   # base_leg matches the snapshot being merged, so a stale tarball can never
   # overlay a newer leg. Comma-separated list, newest first: round
-  # 51465295029 shard0 and round 51432523079 shard1 both sit on leg7 after
-  # their merges queued-cancelled (2026-12-24 09:50 / 06:53 CST), so
-  # salvage both.
-  local fallback_rounds="${FALLBACK_ROUND:-51465295029,51432523079}"
+  # 51495526709 shard1, 51465295029 shard0 and 51432523079 shard1 all sit
+  # on leg7 after their merges queued-cancelled (2026-12-24 13:04 / 09:50 /
+  # 06:53 CST), so salvage all three.
+  local fallback_rounds="${FALLBACK_ROUND:-51495526709,51465295029,51432523079}"
   local n asset i ok present="" salvaged fb
   for n in 0 1 2 3; do
     asset="shard-${ROUND_ID}-${n}.tar.zst"
