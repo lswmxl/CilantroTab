@@ -8,7 +8,7 @@ LOGFILE="${1:?}"
 bash linux/shard.sh 2>&1 | tee "$LOGFILE"
 rc="${PIPESTATUS[0]}"
 if [ "$rc" != 0 ]; then
-  tail -n 200 "$LOGFILE" > fail-tail.txt
+  tail -n 600 "$LOGFILE" > fail-tail.txt
   asset="fail-${ROLE}-${SHARD_INDEX:-0}-${ROUND_ID:-manual}.txt"
   cp fail-tail.txt "$asset"
   gh release view build-state-158-shards-linux --repo "$GITHUB_REPOSITORY" \

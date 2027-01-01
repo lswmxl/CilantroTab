@@ -363,7 +363,7 @@ host_tool_links() {
   for cand in "$(npm root -g 2>/dev/null || true)" \
               /usr/local/lib/node_modules /usr/lib/node_modules \
               /tmp/node24/lib/node_modules; do
-    if [ -n "$cand" ] && [ -d "$cand/typescript" ]; then npm_root="$cand"; break; fi
+    if [ -n "$cand" ] && [ -d "$cand/esbuild" ]; then npm_root="$cand"; break; fi
   done
   if [ -z "$npm_root" ]; then
     for cand in /usr/local/lib/node_modules /usr/lib/node_modules \
@@ -393,11 +393,6 @@ host_tool_links() {
     rm -rf "$SRC/third_party/devtools-frontend/src/node_modules/esbuild"
     ln -s "$npm_root/esbuild" \
       "$SRC/third_party/devtools-frontend/src/node_modules/esbuild"
-  fi
-  if [ -n "$npm_root" ] && [ -d "$npm_root/typescript" ]; then
-    mkdir -p "$SRC/third_party/node/node_modules"
-    rm -rf "$SRC/third_party/node/node_modules/typescript"
-    ln -s "$npm_root/typescript" "$SRC/third_party/node/node_modules/typescript"
   fi
   if [ -d "$SRC/crubit" ]; then
     mkdir -p "$SRC/third_party/rust-toolchain/crubit/lib/third_party"
@@ -646,8 +641,9 @@ run_setup() {
   if [ "$budget_end" -gt "$(now)" ]; then
     run_ninja_until "$budget_end" "$WORK/setup-ninja-log.txt" chrome chromedriver
     if [ "$NINJA_TIMED_OUT" = 0 ] && [ "$NINJA_RC" != 0 ]; then
-      log "ERROR: short compile failed early; tail:"
-      tail -80 "$WORK/setup-ninja-log.txt"
+      log "ERROR: short compile failed early; FAILED context + tail:"
+      grep -B5 -A25 'FAILED:' "$WORK/setup-ninja-log.txt" | head -120 || true
+      tail -40 "$WORK/setup-ninja-log.txt"
       exit 1
     fi
     if ! grep -q '\[[0-9][0-9]*/' "$WORK/setup-ninja-log.txt"; then
