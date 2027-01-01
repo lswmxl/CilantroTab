@@ -11,9 +11,9 @@
 set -uo pipefail
 
 REPO="${GITHUB_REPOSITORY:?}"
-STATE_TAG="build-state-150-arm64"
-RESULT_TAG="kernel150-result-arm64"
-RESULT_FILE="fingerprint-chromium-150.0.7871.186-macos-arm64.zip"
+STATE_TAG="build-state-158-arm64"
+RESULT_TAG="kernel158-result-arm64"
+RESULT_FILE="fingerprint-chromium-158.0.8127.107-macos-arm64.zip"
 MAX_LEG=150
 ARCH="arm64"
 START_TS="$(date +%s)"
@@ -225,7 +225,7 @@ save_state() {
   # (the leg-2 failure: delete+recreate raced GitHub's async asset cleanup
   # and part aac got HTTP 422 "name already exists")
   local prefix="s${START_TS}"
-  tar --no-xattrs --exclude 'build/download_cache' -cf - -C ucm build \
+  tar --no-xattrs --exclude 'build/download_cache' --exclude 'build/src/out/crubit' -cf - -C ucm build \
     | zstd -T0 -3 -q \
     | split -b 1900m -a 3 - "$parts_dir/${prefix}.tar.zst." || return 1
   ls -la "$parts_dir"
@@ -265,8 +265,8 @@ trigger_shards() {
   # fail the leg so the break is visible.
   local i
   for i in 1 2 3 4 5; do
-    if gh workflow run kernel150-arm-shard.yml --repo "$REPO" --ref kernel150-arm \
-        -f mode=production -f base_tag=build-state-150-arm64 -f out_tag=build-state-150-arm64; then
+    if gh workflow run kernel158-arm-shard.yml --repo "$REPO" --ref kernel158-arm \
+        -f mode=production -f base_tag=build-state-158-arm64 -f out_tag=build-state-158-arm64; then
       log "shard dispatch accepted (attempt $i)"
       return 0
     fi
@@ -322,7 +322,16 @@ ensure_toolchain() {
     log "ERROR: bindgen still missing after build_bindgen.py"
     return 1
   fi
-  log "toolchain OK: $("$rust/bin/rustc" --version 2>/dev/null || echo 'rustc ?'), bindgen present"
+  if [ ! -x "$rust/crubit/bin/cc_bindings_from_rs" ]; then
+    log "crubit cc_bindings_from_rs missing; building it now"
+    "$WORK/ucm/build_crubit.sh" || return 1
+  fi
+  [ -x "$rust/crubit/bin/cc_bindings_from_rs" ] \
+    || { log "ERROR: crubit cc_bindings_from_rs still missing"; return 1; }
+  if command -v go >/dev/null 2>&1; then
+    fix_link "$(command -v go)" "$src/third_party/dawn/tools/golang/mac-arm64/bin/go"
+  fi
+  log "toolchain OK: $("$rust/bin/rustc" --version 2>/dev/null || echo 'rustc ?'), bindgen+crubit present"
 }
 
 # ---------------------------------------------------------------- phases
@@ -333,7 +342,7 @@ run_setup() {
   log "setup phase (fresh): fetch source, patch, gn gen"
   cd "$WORK/ucm"
   mkdir -p build/download_cache
-  ./retrieve_and_unpack_resource.sh -g "$ARCH" \
+  python3 ./retrieve_and_unpack_resource.py -g "$ARCH" \
     || { log "ERROR: retrieve -g (clone.py) failed"; cd "$WORK"; return 1; }
   if [ ! -f build/src/tools/gn/build/gen.py ]; then
     log "WARN: tools/gn/build/gen.py missing after retrieve; ls tools/gn:"
@@ -362,7 +371,7 @@ run_setup() {
     || { log "ERROR: domain substitution failed"; cd "$WORK"; return 1; }
   # domain substitution rewrites the googlesource host inside the
   # tool-download scripts; undo it there or build_bindgen.py tries to
-  # clone from a nonexistent host (same fix as the linux150 setup)
+  # clone from a nonexistent host (same fix as the linux158 setup)
   local f
   for f in build/src/tools/rust/build_bindgen.py \
            build/src/tools/rust/build_rust.py \
@@ -373,8 +382,22 @@ run_setup() {
   echo 'target_cpu = "arm64"' >> build/src/out/Default/args.gn
   mkdir -p build/src/third_party/llvm-build/Release+Asserts
   mkdir -p build/src/third_party/rust-toolchain/bin
-  ./retrieve_and_unpack_resource.sh -p "$ARCH" \
+  python3 ./retrieve_and_unpack_resource.py -p "$ARCH" \
     || { log "ERROR: retrieve -p (toolchain) failed"; cd "$WORK"; return 1; }
+  # Fix ESBuild (wrapper build.sh): module must match /opt/homebrew bin
+  local esbuild_version esbuild_module
+  esbuild_version="$(/opt/homebrew/bin/esbuild --version)" \
+    || { log "ERROR: /opt/homebrew/bin/esbuild missing"; cd "$WORK"; return 1; }
+  esbuild_module="$WORK/ucm/build/esbuild-node/node_modules/esbuild"
+  if [ ! -f "$esbuild_module/package.json" ] || \
+     [ "$(node -p 'require(process.argv[1]).version' "$esbuild_module/package.json" 2>/dev/null)" != "$esbuild_version" ]; then
+    npm install --prefix "$WORK/ucm/build/esbuild-node" --no-save \
+      --package-lock=false --no-bin-links --ignore-scripts --omit=optional \
+      --no-audit --no-fund "esbuild@$esbuild_version" \
+      || { log "ERROR: esbuild module install failed"; cd "$WORK"; return 1; }
+  fi
+  rm -rf build/src/third_party/devtools-frontend/src/node_modules/esbuild
+  ln -s "$esbuild_module" build/src/third_party/devtools-frontend/src/node_modules/esbuild
   cd build/src
   ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles \
     || { log "ERROR: gn bootstrap failed"; cd "$WORK"; return 1; }
@@ -386,6 +409,8 @@ run_setup() {
     cd "$WORK"
     return 1
   fi
+  "$WORK/ucm/build_crubit.sh" \
+    || { log "ERROR: build_crubit.sh failed"; cd "$WORK"; return 1; }
   ./out/Default/gn gen out/Default --fail-on-unused-args \
     || { log "ERROR: gn gen failed"; cd "$WORK"; return 1; }
   touch "$WORK/ucm/build/.setup-done"
@@ -448,29 +473,16 @@ run_package() {
   xattr -cs out/Default/Chromium.app 2>/dev/null || true
   codesign --force --deep --sign - out/Default/Chromium.app \
     || log "WARN: ad-hoc signing failed; shipping unsigned"
-  # materialize symlinks: the client zip installer writes link entries as
-  # plain files, which would break Framework links inside the .app
-  rm -rf "$WORK/.pkg-app"; mkdir -p "$WORK/.pkg-app"
-  ditto --norsrc out/Default/Chromium.app "$WORK/.pkg-app/Chromium.app"
-  python3 - "$WORK/.pkg-app/Chromium.app" <<'PYEOF2'
-import os, shutil, sys
-root = sys.argv[1]
-for dirpath, dirnames, filenames in os.walk(root):
-    for name in list(dirnames) + filenames:
-        path = os.path.join(dirpath, name)
-        if os.path.islink(path):
-            target = os.path.realpath(path)
-            os.unlink(path)
-            if os.path.isdir(target):
-                shutil.copytree(target, path, symlinks=False)
-            else:
-                shutil.copy2(target, path)
-print("symlinks materialized")
-PYEOF2
-  codesign --force --deep --sign - "$WORK/.pkg-app/Chromium.app" \
-    || log "WARN: ad-hoc signing of materialized app failed"
-  ditto -c -k --keepParent "$WORK/.pkg-app/Chromium.app" "$WORK/$RESULT_FILE"
-  rm -rf "$WORK/.pkg-app"
+  # Keep symlinks: ditto -c -k preserves Framework links (materializing
+  # them produced the 467MB/2339-entry package; client handles links)
+  ditto -c -k --keepParent out/Default/Chromium.app "$WORK/$RESULT_FILE"
+  local entries
+  entries="$(python3 -c 'import zipfile,sys; print(len(zipfile.ZipFile(sys.argv[1]).namelist()))' "$WORK/$RESULT_FILE")"
+  log "package zip entries: $entries"
+  if [ "$entries" -gt 1500 ]; then
+    log "ERROR: zip has $entries entries; symlinks likely materialized, refusing to publish"
+    exit 1
+  fi
   cd "$WORK"
   ls -la "$RESULT_FILE"
   python3 - "$RESULT_FILE" <<'PYEOF'
@@ -486,7 +498,7 @@ print("result.json written")
 PYEOF
   gh release delete "$RESULT_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
   gh release create "$RESULT_TAG" --repo "$REPO" \
-    --title "fingerprint-chromium 150 dual-rule arm64 (personal build)" \
+    --title "fingerprint-chromium 158 tri-rule arm64 (personal build)" \
     --notes "Self-built Apple Silicon macOS kernel. Personal use; delete after download."
   upload_retry "$RESULT_FILE" "$RESULT_TAG" "--clobber"
   upload_retry result.json "$RESULT_TAG" "--clobber"

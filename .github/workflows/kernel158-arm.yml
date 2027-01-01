@@ -1,0 +1,165 @@
+name: kernel158-arm
+
+# Apple Silicon (arm64) kernel build, setup leg: fresh setup (fetch source,
+# apply kernel158/core patches, gn gen), snapshot to build-state-158-arm64,
+# then trigger 4-way shard production. Re-trigger by touching arm/START.
+# Standard runner macos-26 (arm64, 3 cores / 7 GB); unsigned build.
+
+on:
+  push:
+    branches: [kernel158-arm]
+    paths:
+      - 'arm/START'
+  workflow_dispatch:
+    inputs:
+      setup_only:
+        description: "1 = setup+snapshot then shards; 0 = single-line compile leg"
+        type: string
+        default: "1"
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: kernel158-arm-setup
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: macos-26
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      # Runner default python3 is 3.15 (Homebrew); gsutil (gclient sync
+      # DownloadGoogleStorage) only supports 3.9-3.14 and setup dies there
+      # (run 50829753139). Pin 3.13 first in PATH for the whole job.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Runner info
+        run: |
+          df -h /
+          sw_vers
+          uname -m
+          xcodebuild -version || true
+          sysctl -n machdep.cpu.brand_string || true
+          sysctl -n hw.memsize || true
+
+      - name: Free disk space
+        timeout-minutes: 25
+        run: |
+          avail=$(df -g / | awk 'NR==2 {print $4}')
+          echo "free space before cleanup: ${avail} GB"
+          if [ "$avail" -lt 70 ]; then
+            (
+              for x in /Applications/Xcode_*.app; do
+                cur="$(xcode-select -p | sed 's#/Contents/Developer##')"
+                if [ "$x" != "$cur" ]; then sudo rm -rf "$x" || true; fi
+              done
+              sudo rm -rf /Library/Developer/CoreSimulator || true
+              rm -rf ~/Library/Developer/CoreSimulator || true
+            ) &
+            cleanup_pid=$!
+            for i in $(seq 1 60); do
+              kill -0 "$cleanup_pid" 2>/dev/null || break
+              sleep 15
+            done
+            if kill -0 "$cleanup_pid" 2>/dev/null; then
+              echo "WARN: cleanup exceeded 15 min; killing and proceeding"
+              sudo pkill -9 -f "rm -rf /Applications/Xcode" || true
+              kill -9 "$cleanup_pid" 2>/dev/null || true
+            fi
+            wait "$cleanup_pid" 2>/dev/null || true
+          fi
+          df -h /
+
+      - name: Fetch build repos
+        run: |
+          for attempt in 1 2 3 4 5; do
+            git clone --depth 1 --branch 158.0.8127.88-1.1 \
+              https://github.com/ungoogled-software/ungoogled-chromium-macos.git ucm && break
+            echo "WARN: clone ucm failed (attempt $attempt); retrying"; rm -rf ucm; sleep 30
+          done
+          test -d ucm
+          # patched core (ungoogled 158.0.8127.107-1 + fingerprint tri-rule
+          # patches 000-025) ships in this repo under kernel158/core
+          rm -rf ucm/ungoogled-chromium
+          cp -r kernel158/core ucm/ungoogled-chromium
+          cat ucm/ungoogled-chromium/chromium_version.txt
+          ls ucm/ungoogled-chromium/patches/extra/fingerprint/
+
+      - name: Install prerequisites
+        timeout-minutes: 30
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          # binary-first: runner tools, then official binaries, brew bottles last
+          # 158 wrapper downloads Node 24.12 into the tree; host node >=22
+          node_major=0
+          command -v node >/dev/null 2>&1 && node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+          if [ "${node_major:-0}" -lt 22 ] 2>/dev/null; then
+            curl -fsSL -o /tmp/node.tar.gz https://nodejs.org/dist/v24.12.0/node-v24.12.0-darwin-arm64.tar.gz
+            sudo tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1
+            hash -r
+          fi
+          if ! command -v ninja >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/ninja.zip https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip
+            sudo unzip -o /tmp/ninja.zip -d /usr/local/bin
+          fi
+          for pkg in zstd esbuild typescript coreutils; do
+            command -v "$pkg" >/dev/null 2>&1 && continue
+            brew list --formula "$pkg" >/dev/null 2>&1 && continue
+            brew install --force-bottle "$pkg" || echo "WARN: brew bottle install $pkg failed"
+          done
+          command -v esbuild >/dev/null 2>&1 || npm install -g esbuild@0.28.2 || true
+          command -v tsc >/dev/null 2>&1 || npm install -g typescript@6.0.3 || true
+          python3 -m pip install --user PySocks httplib2 2>/dev/null \
+            || python3 -m pip install --user --break-system-packages PySocks httplib2 || true
+          command -v go >/dev/null 2>&1 || brew install --force-bottle golang || echo "WARN: golang install failed"
+          sudo mkdir -p /opt/homebrew/bin
+          sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild || true
+          sudo ln -sf "$(command -v tsc)" /opt/homebrew/bin/tsc || true
+          xcodebuild -downloadComponent MetalToolchain || echo "WARN: Metal toolchain download failed"
+          which python3; python3 --version; which ninja; ninja --version
+          which node; node --version; which zstd; zstd --version
+          command -v ninja >/dev/null && command -v node >/dev/null && command -v zstd >/dev/null && command -v esbuild >/dev/null && command -v tsc >/dev/null && command -v go >/dev/null
+
+      - name: Setup leg
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SETUP_ONLY: ${{ inputs.setup_only || '1' }}
+        run: |
+          set -o pipefail
+          bash arm/relay.sh 2>&1 | tee setup-log.txt
+
+      - name: Upload setup log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel158-arm-setup-log
+          path: setup-log.txt
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Publish failure log tail (unauthenticated-readable)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Job logs/artifacts need auth to download; release assets do
+          # not. Park the setup log tail on build-state-158-arm64 so the
+          # bench can diagnose without a token. A release holding only
+          # fail-*.txt has no state.json, so relay restore still reads
+          # it as "no committed snapshot" and starts fresh.
+          {
+            echo "run ${{ github.run_id }} sha ${{ github.sha }} setup failed"
+            echo "=== setup-log.txt (tail 3000) ==="
+            tail -3000 setup-log.txt 2>/dev/null || echo "(no setup log)"
+          } > "fail-arm-setup-${{ github.run_id }}.txt"
+          gh release view build-state-158-arm64 --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create build-state-158-arm64 --repo "${{ github.repository }}" \
+                 --title "build state (internal)" --notes "relay snapshot; delete after use" || true
+          gh release upload build-state-158-arm64 --repo "${{ github.repository }}" \
+            --clobber "fail-arm-setup-${{ github.run_id }}.txt" || true

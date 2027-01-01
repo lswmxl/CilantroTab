@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# 4-way parallel sharding for the kernel150 ARM64 relay.
+# 4-way parallel sharding for the kernel158 ARM64 relay.
 #
 # Modes (env MODE):
 #   validate    read BASE_TAG snapshot, shards compile, merge writes merged
-#               snapshot to OUT_TAG (a test tag); never touches build-state-150-arm64
-#   production  same, but OUT_TAG=build-state-150-arm64 and merge triggers the
+#               snapshot to OUT_TAG (a test tag); never touches build-state-158-arm64
+#   production  same, but OUT_TAG=build-state-158-arm64 and merge triggers the
 #               next shard round; refuses to write while a single-line leg
 #               is in progress (no double-writing state.json)
 #
@@ -13,11 +13,11 @@
 set -uo pipefail
 
 REPO="${GITHUB_REPOSITORY:?}"
-BASE_TAG="${BASE_TAG:-build-state-150-arm64}"
-OUT_TAG="${OUT_TAG:-build-state-150-arm64-shardtest}"
-SHARDS_TAG="build-state-150-arm64-shards"
-RESULT_TAG="kernel150-result-arm64"
-RESULT_FILE="fingerprint-chromium-150.0.7871.186-macos-arm64.zip"
+BASE_TAG="${BASE_TAG:-build-state-158-arm64}"
+OUT_TAG="${OUT_TAG:-build-state-158-arm64-shardtest}"
+SHARDS_TAG="build-state-158-arm64-shards"
+RESULT_TAG="kernel158-result-arm64"
+RESULT_FILE="fingerprint-chromium-158.0.8127.107-macos-arm64.zip"
 MODE="${MODE:-validate}"
 ROLE="${ROLE:?}"
 SHARD_INDEX="${SHARD_INDEX:-0}"
@@ -162,6 +162,14 @@ ensure_toolchain() {
     ( cd "$SRC" && ./tools/rust/build_bindgen.py --skip-test ) || return 1
   fi
   [ -x "$rust/bin/bindgen" ] || { log "ERROR: bindgen missing"; return 1; }
+  if [ ! -x "$rust/crubit/bin/cc_bindings_from_rs" ]; then
+    log "crubit cc_bindings_from_rs missing; building"
+    "$WORK/ucm/build_crubit.sh" || return 1
+  fi
+  [ -x "$rust/crubit/bin/cc_bindings_from_rs" ] || { log "ERROR: crubit missing"; return 1; }
+  if command -v go >/dev/null 2>&1; then
+    fix_link "$(command -v go)" "$SRC/third_party/dawn/tools/golang/mac-arm64/bin/go"
+  fi
   log "toolchain OK"
 }
 
@@ -251,7 +259,7 @@ save_snapshot() {
   local leg="$1" progress="$2"
   local parts_dir="$WORK/.parts"; rm -rf "$parts_dir"; mkdir -p "$parts_dir"
   local prefix="s${START_TS}"
-  tar --no-xattrs --exclude 'build/download_cache' -cf - -C ucm build \
+  tar --no-xattrs --exclude 'build/download_cache' --exclude 'build/src/out/crubit' -cf - -C ucm build \
     | zstd -T0 -3 -q | split -b 1900m -a 3 - "$parts_dir/${prefix}.tar.zst." || return 1
   python3 - "$parts_dir" "$leg" "$progress" "$prefix" <<'PYEOF'
 import json, hashlib, os, sys
@@ -306,29 +314,16 @@ run_package() {
   xattr -cs out/Default/Chromium.app 2>/dev/null || true
   codesign --force --deep --sign - out/Default/Chromium.app \
     || log "WARN: ad-hoc signing failed; shipping unsigned"
-  # materialize symlinks: the client zip installer writes link entries as
-  # plain files, which would break Framework links inside the .app
-  rm -rf "$WORK/.pkg-app"; mkdir -p "$WORK/.pkg-app"
-  ditto --norsrc out/Default/Chromium.app "$WORK/.pkg-app/Chromium.app"
-  python3 - "$WORK/.pkg-app/Chromium.app" <<'PYEOF2'
-import os, shutil, sys
-root = sys.argv[1]
-for dirpath, dirnames, filenames in os.walk(root):
-    for name in list(dirnames) + filenames:
-        path = os.path.join(dirpath, name)
-        if os.path.islink(path):
-            target = os.path.realpath(path)
-            os.unlink(path)
-            if os.path.isdir(target):
-                shutil.copytree(target, path, symlinks=False)
-            else:
-                shutil.copy2(target, path)
-print("symlinks materialized")
-PYEOF2
-  codesign --force --deep --sign - "$WORK/.pkg-app/Chromium.app" \
-    || log "WARN: ad-hoc signing of materialized app failed"
-  ditto -c -k --keepParent "$WORK/.pkg-app/Chromium.app" "$WORK/$RESULT_FILE"
-  rm -rf "$WORK/.pkg-app"
+  # Keep symlinks: ditto -c -k preserves Framework links (materializing
+  # them produced the 467MB/2339-entry package; client handles links)
+  ditto -c -k --keepParent out/Default/Chromium.app "$WORK/$RESULT_FILE"
+  local entries
+  entries="$(python3 -c 'import zipfile,sys; print(len(zipfile.ZipFile(sys.argv[1]).namelist()))' "$WORK/$RESULT_FILE")"
+  log "package zip entries: $entries"
+  if [ "$entries" -gt 1500 ]; then
+    log "ERROR: zip has $entries entries; symlinks likely materialized, refusing to publish"
+    exit 1
+  fi
   cd "$WORK"
   python3 - "$RESULT_FILE" <<'PYEOF'
 import hashlib, json, os, sys
@@ -342,7 +337,7 @@ json.dump({"file": os.path.basename(fp), "sha256": h.hexdigest(),
 PYEOF
   gh release delete "$RESULT_TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
   gh release create "$RESULT_TAG" --repo "$REPO" \
-    --title "fingerprint-chromium 150 dual-rule arm64 (personal build)" \
+    --title "fingerprint-chromium 158 tri-rule arm64 (personal build)" \
     --notes "Self-built Apple Silicon macOS kernel. Personal use; delete after download."
   upload_retry "$RESULT_FILE" "$RESULT_TAG" "--clobber"
   upload_retry result.json "$RESULT_TAG" "--clobber"
@@ -364,19 +359,10 @@ run_merge() {
   # 50953279685, and the merge runner's own tail-compile phase makes even a
   # single-shard merge productive. The reduction gate below still decides
   # whether the result is kept.
-  # FALLBACK_ROUND: previous rounds whose merge aborted or queued-cancelled
-  # leave uploaded shard tarballs orphaned under their round ids. Salvage
-  # them when this round's shard is missing, but only if their recorded
-  # base_leg matches the snapshot being merged, so a stale tarball can never
-  # overlay a newer leg. Comma-separated list, newest first: round
-  # 51675791890 shard0 sits on leg9 after its merge queued-cancelled
-  # (2026-12-25 07:07 CST), 51665260612 shard0 likewise (06:04 CST),
-  # and 51640191585 shard0 likewise on leg9
-  # (merge queued-cancelled 2026-12-25 03:12 CST), so salvage both,
-  # newest first. Older leg7 rounds
-  # (51515126128, 51495526709, 51465295029, 51432523079) stay listed but
-  # are discarded by the base_leg check on newer legs.
-  local fallback_rounds="${FALLBACK_ROUND:-51675791890,51665260612,51640191585,51515126128,51495526709,51465295029,51432523079}"
+  # FALLBACK_ROUND: comma-separated previous round ids whose orphaned
+  # shard tarballs may be salvaged when this round's shard is missing
+  # (base_leg must match). Empty for kernel158 until a round orphans.
+  local fallback_rounds="${FALLBACK_ROUND:-}"
   local n asset i ok present="" salvaged fb
   for n in 0 1 2 3; do
     asset="shard-${ROUND_ID}-${n}.tar.zst"
@@ -509,7 +495,9 @@ PYEOF
   # else discard everything. Threshold is low: in the tail phase a healthy
   # round may only clear a few hundred edges (run #11 reduction was 339);
   # the gate exists to catch a broken merge (~0/negative), not slow rounds.
-  if [ "$after" -ge "$before" ] || [ $((before - after)) -lt 50 ]; then
+  if [ "$after" != 0 ] \
+     && { [ "$after" -ge "$before" ] \
+          || { [ "$before" -ge 50 ] && [ $((before - after)) -lt 50 ]; }; }; then
     log "ERROR: merge gate FAILED (reduction $((before - after))); discarding, base snapshot untouched"
     echo "::error::merge gate FAILED before=$before after=$after reduction=$((before - after))"
     exit 1
@@ -523,7 +511,7 @@ PYEOF
   if [ "$MODE" = "production" ]; then
     # never double-write state.json with a running single-line leg
     local running
-    running="$(gh api "repos/$REPO/actions/workflows/kernel150-arm.yml/runs?status=in_progress&per_page=5" \
+    running="$(gh api "repos/$REPO/actions/workflows/kernel158-arm.yml/runs?status=in_progress&per_page=5" \
       --jq '.total_count' 2>/dev/null || echo unknown)"
     if [ "$running" != "0" ]; then
       log "ERROR: single-line leg in progress ($running); refusing to write $OUT_TAG"
@@ -537,7 +525,7 @@ PYEOF
     # chain with a green run (setup run #25, 2026-12-22).
     local i dispatched=0
     for i in 1 2 3 4 5; do
-      if gh workflow run kernel150-arm-shard.yml --repo "$REPO" --ref kernel150-arm \
+      if gh workflow run kernel158-arm-shard.yml --repo "$REPO" --ref kernel158-arm \
           -f mode=production -f base_tag="$BASE_TAG" -f out_tag="$OUT_TAG"; then
         dispatched=1; break
       fi
