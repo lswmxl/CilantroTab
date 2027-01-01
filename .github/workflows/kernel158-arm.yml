@@ -117,7 +117,18 @@ jobs:
           command -v tsc >/dev/null 2>&1 || npm install -g typescript@6.0.3 || true
           python3 -m pip install --user PySocks httplib2 2>/dev/null \
             || python3 -m pip install --user --break-system-packages PySocks httplib2 || true
-          command -v go >/dev/null 2>&1 || brew install --force-bottle golang || echo "WARN: golang install failed"
+          if ! command -v go >/dev/null 2>&1; then
+            brew install --force-bottle golang || echo "WARN: brew golang failed; trying official tarball"
+          fi
+          if ! command -v go >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/go.tar.gz https://go.dev/dl/go1.25.0.darwin-arm64.tar.gz \
+              && sudo tar -xzf /tmp/go.tar.gz -C /usr/local \
+              && sudo ln -sf /usr/local/go/bin/go /usr/local/bin/go && hash -r || echo "WARN: go tarball install failed"
+          fi
+          command -v esbuild >/dev/null 2>&1 || npm install -g --prefix /usr/local esbuild@0.28.2 || echo "WARN: esbuild prefix install failed"
+          command -v tsc >/dev/null 2>&1 || npm install -g --prefix /usr/local typescript@6.0.3 || echo "WARN: typescript prefix install failed"
+          hash -r
+          echo "host tools: node=$(command -v node || echo missing) esbuild=$(command -v esbuild || echo missing) tsc=$(command -v tsc || echo missing) go=$(command -v go || echo missing) ninja=$(command -v ninja || echo missing) zstd=$(command -v zstd || echo missing)"
           sudo mkdir -p /opt/homebrew/bin
           sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild || true
           sudo ln -sf "$(command -v tsc)" /opt/homebrew/bin/tsc || true
