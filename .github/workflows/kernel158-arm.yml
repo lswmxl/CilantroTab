@@ -132,8 +132,10 @@ jobs:
           hash -r
           echo "host tools: node=$(command -v node || echo missing) esbuild=$(command -v esbuild || echo missing) tsc=$(command -v tsc || echo missing) go=$(command -v go || echo missing) ninja=$(command -v ninja || echo missing) zstd=$(command -v zstd || echo missing)"
           sudo mkdir -p /opt/homebrew/bin
-          sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild || true
-          sudo ln -sf "$(command -v tsc)" /opt/homebrew/bin/tsc || true
+          # Guard against self-loop symlinks when brew prefix already
+          # is /opt/homebrew (ARM): ln -sf onto itself breaks the tool
+          [ "$(command -v esbuild)" = "/opt/homebrew/bin/esbuild" ] || sudo ln -sf "$(command -v esbuild)" /opt/homebrew/bin/esbuild || true
+          [ "$(command -v tsc)" = "/opt/homebrew/bin/tsc" ] || sudo ln -sf "$(command -v tsc)" /opt/homebrew/bin/tsc || true
           xcodebuild -downloadComponent MetalToolchain || echo "WARN: Metal toolchain download failed"
           which python3; python3 --version; which ninja; ninja --version
           which node; node --version; which zstd; zstd --version
