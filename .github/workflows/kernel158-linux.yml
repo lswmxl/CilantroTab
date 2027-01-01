@@ -16,6 +16,7 @@ on:
     paths:
       - 'linux/shard.sh'
       - 'linux/shard.py'
+      - 'linux/run_role.sh'
       - '.github/workflows/kernel158-linux.yml'
       - 'kernel158/core/**'
   workflow_dispatch:
@@ -56,7 +57,7 @@ jobs:
           ROUND_ID: ${{ github.run_id }}
         run: |
           set -o pipefail
-          bash linux/shard.sh 2>&1 | tee setup-log.txt
+          bash linux/run_role.sh setup-log.txt
       - name: Upload setup log
         if: always()
         uses: actions/upload-artifact@v4
@@ -96,7 +97,7 @@ jobs:
           ROUND_ID: ${{ github.run_id }}
         run: |
           set -o pipefail
-          bash linux/shard.sh 2>&1 | tee shard-log.txt
+          bash linux/run_role.sh shard-log.txt
       - name: Upload shard log
         if: always()
         uses: actions/upload-artifact@v4
@@ -136,7 +137,7 @@ jobs:
           ROUND_ID: ${{ github.run_id }}
         run: |
           set -o pipefail
-          bash linux/shard.sh 2>&1 | tee merge-log.txt
+          bash linux/run_role.sh merge-log.txt
       - name: Upload merge log
         if: always()
         uses: actions/upload-artifact@v4

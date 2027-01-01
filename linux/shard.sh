@@ -133,6 +133,14 @@ install_deps() {
     timeout -k 30 600 sudo env PATH="$PATH" npm install -g --no-fund --no-audit \
       typescript esbuild || log "WARN: npm install typescript/esbuild failed"
   fi
+  if ! command -v tsc >/dev/null 2>&1 || ! command -v esbuild >/dev/null 2>&1; then
+    log "tsc/esbuild still missing after npm -g; retrying with --prefix /usr/local"
+    timeout -k 30 600 sudo env PATH="$PATH" npm install -g --prefix /usr/local \
+      --no-fund --no-audit typescript esbuild \
+      || log "WARN: npm --prefix /usr/local install failed"
+    export PATH="/usr/local/bin:$PATH"
+  fi
+  log "host tools: node=$(command -v node || echo missing) $(node --version 2>/dev/null) npm=$(command -v npm || echo missing) tsc=$(command -v tsc || echo missing) esbuild=$(command -v esbuild || echo missing) go=$(command -v go || echo missing) clang-format=$(command -v clang-format || echo missing)"
   if command -v tsc >/dev/null 2>&1 && [ ! -e /usr/bin/tsc ]; then
     sudo ln -sf "$(command -v tsc)" /usr/bin/tsc || true
   fi
