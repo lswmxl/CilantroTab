@@ -534,21 +534,23 @@ run_setup() {
     || { log "ERROR: domain substitution failed"; exit 1; }
   touch build/src/.domsub.stamp
 
-  # Rustup stable inside the tree (shared.sh install_rustup); the
-  # toolchain persists in the snapshot, args.gn points at it.
-  log "installing rustup stable + components"
+  # Rustup inside the tree (shared.sh install_rustup); the toolchain
+  # persists in the snapshot, args.gn points at it. Pinned to 1.99.0:
+  # the wrapper's crubit rev (2026-10-14) does not compile on current
+  # stable (1.101 removed Attribute::doc_str); 1.99 is its supported era.
+  log "installing rustup 1.99.0 + components"
   export RUSTUP_HOME="$SRC/rustup" CARGO_HOME="$SRC/rustup"
   local rattempt
   for rattempt in 1 2 3; do
     if timeout -k 30 1200 bash -c \
-         'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- --no-modify-path -y --default-toolchain stable' \
+         'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- --no-modify-path -y --default-toolchain 1.99.0' \
        && timeout -k 30 1200 "$SRC/rustup/bin/rustup" component add \
             rust-src rustc-dev llvm-tools rustfmt; then break; fi
     log "WARN: rustup install failed (attempt $rattempt)"
     sleep 30
   done
-  local rust_tc="$SRC/rustup/toolchains/stable-x86_64-unknown-linux-gnu"
-  [ -x "$rust_tc/bin/rustc" ] || { log "ERROR: rustup stable missing"; exit 1; }
+  local rust_tc="$SRC/rustup/toolchains/1.99.0-x86_64-unknown-linux-gnu"
+  [ -x "$rust_tc/bin/rustc" ] || { log "ERROR: rustup 1.99.0 missing"; exit 1; }
   export PATH="$SRC/rustup/bin:$PATH"
   log "rustup rustc: $("$rust_tc/bin/rustc" --version)"
 
