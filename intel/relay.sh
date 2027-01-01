@@ -1,30 +1,26 @@
 #!/usr/bin/env bash
-# Relay driver for building fingerprint-chromium 150 (x86_64) across several
+# Relay driver for building fingerprint-chromium 158 (x86_64) across several
 # GitHub Actions jobs: each leg compiles until its time budget runs out, then
-# snapshots the build tree into a GitHub Release ("build-state-150") and
+# snapshots the build tree into a GitHub Release ("build-state-158") and
 # triggers the next leg. The final leg packages the app and publishes
-# "kernel150-result-r3" (the r1 "kernel150-result" is never touched).
+# "kernel158-result-intel".
 #
-# r3 round: the restored snapshot is the pre-r2 tree, so after restore the
-# leg injects the r3 delta (022 Intl + 023 deviceMemory/canvas + 024 canvas
-# blend-line + UA version table 150, see intel/delta_r3.py) before ninja.
-# The injection is idempotent; a leg whose snapshot already contains the
-# delta compiles only what remains.
+# Fingerprint patches are baked into kernel158/core; no delta injection.
 #
 # Runs on the Actions runner with CWD = repo root; expects ./ucm to contain
 # ungoogled-chromium-macos with its core submodule replaced by the patched
-# core in kernel150/core.
+# core in kernel158/core.
 # Requires: GH_TOKEN (contents+actions write), gh, zstd, coreutils.
 set -uo pipefail
 
 REPO="${GITHUB_REPOSITORY:?}"
-STATE_TAG="build-state-150"
-RESULT_TAG="kernel150-result-r4"
-RESULT_FILE="fingerprint-chromium-150.0.7871.186-x86_64.zip"
+STATE_TAG="build-state-158"
+RESULT_TAG="kernel158-result-intel"
+RESULT_FILE="fingerprint-chromium-158.0.8127.107-x86_64.zip"
 MAX_LEG=150
 ARCH="x86_64"
 START_TS="$(date +%s)"
-DEADLINE_TS=$((START_TS + 300 * 60))   # r3 incremental leg: one long leg (job cap 350min incl. setup); compile stops SNAP_RESERVE earlier
+DEADLINE_TS=$((START_TS + 300 * 60))   # one long leg (job cap 350min incl. setup); compile stops SNAP_RESERVE earlier
 SNAP_RESERVE=2400                      # keep 40min for snapshot + upload if the leg runs partial
 WORK="$GITHUB_WORKSPACE"
 STATE_DL="$WORK/.state-dl"
@@ -232,7 +228,7 @@ save_state() {
   # (the leg-2 failure: delete+recreate raced GitHub's async asset cleanup
   # and part aac got HTTP 422 "name already exists")
   local prefix="s${START_TS}"
-  tar --no-xattrs --exclude 'build/download_cache' -cf - -C ucm build \
+  tar --no-xattrs --exclude 'build/download_cache' --exclude 'build/src/out/crubit' -cf - -C ucm build \
     | zstd -T0 -3 -q \
     | split -b 1900m -a 3 - "$parts_dir/${prefix}.tar.zst." || return 1
   ls -la "$parts_dir"
@@ -268,7 +264,17 @@ PYEOF
 
 trigger_next_leg() {
   log "triggering leg $((LEG + 1))..."
-  gh workflow run kernel150-intel.yml --repo "$REPO" --ref kernel150
+  local i
+  for i in 1 2 3 4 5; do
+    if gh workflow run kernel158-intel.yml --repo "$REPO" --ref kernel158-intel; then
+      log "next leg dispatched (attempt $i)"
+      return 0
+    fi
+    log "dispatch attempt $i failed; retrying in 30s"
+    sleep 30
+  done
+  log "ERROR: next-leg dispatch failed after 5 attempts; snapshot is saved, retrigger manually"
+  return 1
 }
 
 # Repair toolchain symlinks that may dangle (see greadlink note above) and
@@ -308,7 +314,16 @@ ensure_toolchain() {
     log "ERROR: bindgen still missing after build_bindgen.py"
     return 1
   fi
-  log "toolchain OK: $("$rust/bin/rustc" --version 2>/dev/null || echo 'rustc ?'), bindgen present"
+  if [ ! -x "$rust/crubit/bin/cc_bindings_from_rs" ]; then
+    log "crubit cc_bindings_from_rs missing; building it now"
+    "$WORK/ucm/build_crubit.sh" || return 1
+  fi
+  [ -x "$rust/crubit/bin/cc_bindings_from_rs" ] \
+    || { log "ERROR: crubit cc_bindings_from_rs still missing"; return 1; }
+  if command -v go >/dev/null 2>&1; then
+    fix_link "$(command -v go)" "$src/third_party/dawn/tools/golang/mac-amd64/bin/go"
+  fi
+  log "toolchain OK: $("$rust/bin/rustc" --version 2>/dev/null || echo 'rustc ?'), bindgen+crubit present"
 }
 
 remaining_edges() {
@@ -319,47 +334,62 @@ remaining_edges() {
     | sed 's/.*\///;s/\]//' || echo 0
 }
 
-apply_delta() {
-  # Inject the r3 delta into the restored (pre-r2) source tree. Failing
-  # here must fail the leg: compiling without the delta would silently
-  # repackage the r1 binary under the r3 tag.
-  local before after
-  before="$(remaining_edges)"
-  log "remaining edges before delta: $before"
-  python3 "$WORK/intel/delta_r3.py" "$WORK/ucm/build/src" \
-    "$WORK/kernel150/core/patches/extra/fingerprint" || return 1
-  after="$(remaining_edges)"
-  log "remaining edges after delta: $after (before: $before)"
-  echo "::notice::delta remaining before=$before after=$after"
-}
-
 # ---------------------------------------------------------------- phases
 run_setup() {
   log "setup phase (fresh): fetch source, patch, gn gen"
   cd "$WORK/ucm"
   mkdir -p build/download_cache
-  ./retrieve_and_unpack_resource.sh -g "$ARCH"
+  python3 ./retrieve_and_unpack_resource.py -g "$ARCH" || { log "ERROR: retrieve -g failed"; cd "$WORK"; return 1; }
   mkdir -p build/src/out/Default
-  python3 ungoogled-chromium/utils/prune_binaries.py build/src ungoogled-chromium/pruning.list
-  python3 ungoogled-chromium/utils/patches.py apply build/src ungoogled-chromium/patches patches
+  python3 ungoogled-chromium/utils/prune_binaries.py build/src ungoogled-chromium/pruning.list || { log "ERROR: prune_binaries failed"; cd "$WORK"; return 1; }
+  python3 ungoogled-chromium/utils/patches.py apply build/src ungoogled-chromium/patches patches || { log "ERROR: patches.py apply failed"; cd "$WORK"; return 1; }
   python3 ungoogled-chromium/utils/domain_substitution.py apply \
     -r ungoogled-chromium/domain_regex.list \
-    -f ungoogled-chromium/domain_substitution.list build/src
+    -f ungoogled-chromium/domain_substitution.list build/src \
+    || { log "ERROR: domain substitution failed"; cd "$WORK"; return 1; }
+  # domain substitution rewrites the googlesource host inside tool
+  # scripts; undo it there (same fix as ARM/Linux setup)
+  local f
+  for f in build/src/tools/rust/build_bindgen.py \
+           build/src/tools/rust/build_rust.py \
+           build/src/tools/clang/scripts/build.py; do
+    [ -f "$f" ] && sed -i '' 's/chromium.9oo91esource.qjz9zk/chromium.googlesource.com/g' "$f"
+  done
   cat ungoogled-chromium/flags.gn flags.macos.gn > build/src/out/Default/args.gn
   echo 'target_cpu = "x64"' >> build/src/out/Default/args.gn
   mkdir -p build/src/third_party/llvm-build/Release+Asserts
   mkdir -p build/src/third_party/rust-toolchain/bin
-  ./retrieve_and_unpack_resource.sh -p "$ARCH"
+  python3 ./retrieve_and_unpack_resource.py -p "$ARCH" || { log "ERROR: retrieve -p failed"; cd "$WORK"; return 1; }
+  # Fix ESBuild (wrapper build.sh): devtools esbuild module must match
+  # the /opt/homebrew/bin/esbuild binary version
+  local esbuild_version esbuild_module
+  esbuild_version="$(/opt/homebrew/bin/esbuild --version)" \
+    || { log "ERROR: /opt/homebrew/bin/esbuild missing"; cd "$WORK"; return 1; }
+  esbuild_module="$WORK/ucm/build/esbuild-node/node_modules/esbuild"
+  if [ ! -f "$esbuild_module/package.json" ] || \
+     [ "$(node -p 'require(process.argv[1]).version' "$esbuild_module/package.json" 2>/dev/null)" != "$esbuild_version" ]; then
+    npm install --prefix "$WORK/ucm/build/esbuild-node" --no-save \
+      --package-lock=false --no-bin-links --ignore-scripts --omit=optional \
+      --no-audit --no-fund "esbuild@$esbuild_version" \
+      || { log "ERROR: esbuild module install failed"; cd "$WORK"; return 1; }
+  fi
+  rm -rf build/src/third_party/devtools-frontend/src/node_modules/esbuild
+  ln -s "$esbuild_module" build/src/third_party/devtools-frontend/src/node_modules/esbuild
   cd build/src
-  ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles
-  ./tools/rust/build_bindgen.py --skip-test
+  ./tools/gn/bootstrap/bootstrap.py -o out/Default/gn --skip-generate-buildfiles \
+    || { log "ERROR: gn bootstrap failed"; cd "$WORK"; return 1; }
+  ./tools/rust/build_bindgen.py --skip-test \
+    || { log "ERROR: build_bindgen.py failed"; cd "$WORK"; return 1; }
   # fail setup loudly instead of snapshotting a tree ninja cannot build
   if [ ! -x third_party/rust-toolchain/bin/bindgen ]; then
     log "ERROR: bindgen missing after build_bindgen.py; setup incomplete"
     cd "$WORK"
     return 1
   fi
-  ./out/Default/gn gen out/Default --fail-on-unused-args
+  "$WORK/ucm/build_crubit.sh" \
+    || { log "ERROR: build_crubit.sh failed"; cd "$WORK"; return 1; }
+  ./out/Default/gn gen out/Default --fail-on-unused-args \
+    || { log "ERROR: gn gen failed"; cd "$WORK"; return 1; }
   touch "$WORK/ucm/build/.setup-done"
   cd "$WORK"
   log "setup done"
@@ -419,6 +449,15 @@ run_package() {
   ditto -c -k --keepParent out/Default/Chromium.app "$WORK/$RESULT_FILE"
   cd "$WORK"
   ls -la "$RESULT_FILE"
+  # Entry-count acceptance: symlinks preserved => ~900 entries; 2000+
+  # means Framework links were materialized (467MB ARM accident shape)
+  local entries
+  entries="$(python3 -c 'import zipfile,sys; print(len(zipfile.ZipFile(sys.argv[1]).namelist()))' "$RESULT_FILE")"
+  log "package zip entries: $entries"
+  if [ "$entries" -gt 1500 ]; then
+    log "ERROR: zip has $entries entries; symlinks likely materialized, refusing to publish"
+    return 1
+  fi
   python3 - "$RESULT_FILE" <<'PYEOF'
 import hashlib, json, os, sys
 fp = sys.argv[1]
@@ -430,13 +469,12 @@ json.dump({"file": os.path.basename(fp), "sha256": h.hexdigest(),
            "size": os.path.getsize(fp)}, open("result.json", "w"))
 print("result.json written")
 PYEOF
-  # Never delete/recreate releases here: kernel150-result (r1) and the
-  # build-state-150 snapshot stay untouched; r3 assets are clobbered in
-  # place on a re-run.
+  # Assets are clobbered in place on a re-run; the snapshot release
+  # stays untouched for inspection.
   gh release view "$RESULT_TAG" --repo "$REPO" >/dev/null 2>&1 \
     || gh release create "$RESULT_TAG" --repo "$REPO" \
-         --title "fingerprint-chromium 150 dual-rule x86_64 r3 (personal build)" \
-         --notes "Self-built Intel macOS kernel, r4 delta (Intl/deviceMemory/canvas/UA150/mac arch+GPU pool). Personal use; delete after download."
+         --title "fingerprint-chromium 158 tri-rule x86_64 (personal build)" \
+         --notes "Self-built Intel macOS kernel, tri-rule 148/150/158. Personal use; delete after download."
   upload_retry "$RESULT_FILE" "$RESULT_TAG" "--clobber" || return 1
   upload_retry result.json "$RESULT_TAG" "--clobber" || return 1
   log "result published to $RESULT_TAG (snapshot kept for inspection)"
@@ -473,11 +511,6 @@ fi
 
 if ! ensure_toolchain; then
   log "toolchain check FAILED; not starting ninja"
-  exit 1
-fi
-
-if ! apply_delta; then
-  log "delta injection FAILED; not starting ninja (would rebuild r1 code)"
   exit 1
 fi
 
