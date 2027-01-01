@@ -329,6 +329,7 @@ jobs:
           BASE_TAG: ${{ inputs.base_tag || 'build-state-158-arm64' }}
           OUT_TAG: ${{ inputs.out_tag || 'build-state-158-arm64' }}
           ROUND_ID: ${{ github.run_id }}
+          FALLBACK_ROUND: "53121992875,53123280275"
         run: |
           set -o pipefail
           bash arm/shard.sh 2>&1 | tee merge-log.txt
