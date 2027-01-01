@@ -45,6 +45,19 @@ cd "$WORK" || exit 1
 log() { echo "[win-relay $(date +%H:%M:%S)] $*" >&2; }
 now() { date +%s; }
 
+# Run fix_sdk_paths.py, keep its output, and upload it to the shards
+# release so the watcher can read it unauthenticated (run #8 compiled
+# with NTDDI_WIN11_BR despite the fix; need to see what it did).
+run_fix_sdk() {
+  local out="$WORK/fix-sdk-${ROLE}-${ROUND_ID}-${SHARD_INDEX}.txt"
+  python win/fix_sdk_paths.py "$OUT" > "$out" 2>&1 \
+    || log "WARN: fix_sdk_paths failed"
+  cat "$out" >&2
+  log "NTDDI_WIN11_BR occurrences left in build.ninja: $(grep -c 'NTDDI_WIN11_BR' "$OUT/build.ninja" 2>/dev/null || echo unknown)"
+  ensure_release "$SHARDS_TAG" "shard outputs win158 (internal)" || true
+  upload_retry "$out" "$SHARDS_TAG" "--clobber" || true
+}
+
 # ------------------------------------------------------------ state I/O
 # Committed-snapshot check. Returns 0 = state.json asset exists,
 # 1 = confirmed absent (no release or no state.json), 2 = unknown after
@@ -328,7 +341,7 @@ run_setup() {
   fi
   log "no committed snapshot; running fresh setup"
   python win/setup.py || { log "ERROR: setup.py failed"; exit 1; }
-  python win/fix_sdk_paths.py "$OUT" || log "WARN: fix_sdk_paths failed"
+  run_fix_sdk
   local remaining
   remaining="$(remaining_edges)"
   log "remaining edges after setup: $remaining"
@@ -360,7 +373,7 @@ run_setup() {
 # ------------------------------------------------------------ shard role
 run_shard() {
   restore_base
-  python win/fix_sdk_paths.py "$OUT" || log "WARN: fix_sdk_paths failed"
+  run_fix_sdk
   python win/shard.py plan "$OUT" "$SHARD_INDEX" "$NSHARDS" "$WORK/plan.json" \
     || exit 1
   python win/shard.py manifest "$OUT" "$WORK/manifest.json" || exit 1
@@ -472,7 +485,7 @@ PYEOF
 
 run_merge() {
   restore_base
-  python win/fix_sdk_paths.py "$OUT" || log "WARN: fix_sdk_paths failed"
+  run_fix_sdk
   apply_tail_link_fixup
   local before after
   before="$(remaining_edges)"

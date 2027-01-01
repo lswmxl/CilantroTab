@@ -67,8 +67,15 @@ def main():
     lib = KITS / "Lib" / ver
     ntddi = defined_ntddi(inc)
     newest_ntddi = max(ntddi, key=ntddi.get) if ntddi else None
-    if newest_ntddi:
-        print("fix_sdk_paths: newest defined NTDDI macro %s" % newest_ntddi)
+    print("fix_sdk_paths: sdkddkver.h defines %d NTDDI macros, newest %s"
+          % (len(ntddi), newest_ntddi))
+    # Numeric fallback (NTDDI_WIN11_GE, the 26100 SDK's own level) when
+    # sdkddkver.h could not be parsed: a numeric NTDDI_VERSION needs no
+    # macro definition at all. Run #8 still compiled with
+    # NTDDI_WIN11_BR after this script ran, so do not depend on the
+    # header parse succeeding.
+    ntddi_value = ("0x%08X" % ntddi[newest_ntddi]) if newest_ntddi \
+        else "0x0A000010"
     # GN writes these as "-imsvc<path>" (quote before -imsvc).
     imsvc = " ".join(
         '"-imsvc%s"' % (inc / sub)
@@ -81,8 +88,10 @@ def main():
     print("fix_sdk_paths: installed SDK %s" % ver)
 
     total = 0
-    targets = sorted(outdir.glob("*.ninja")) + sorted(
+    targets = sorted(outdir.rglob("*.ninja")) + sorted(
         p for p in outdir.glob("environment.*") if p.is_file())
+    print("fix_sdk_paths: %d target file(s) under %s"
+          % (len(targets), outdir))
     for ninja in targets:
         text = ninja.read_text(errors="replace")
         orig = text
@@ -104,14 +113,14 @@ def main():
                 text = text.replace(phantom, ver)
                 total += 1
                 print("fix_sdk_paths: %s %s -> %s" % (ninja.name, phantom, ver))
-        # NTDDI macros the installed SDK does not define -> newest defined
-        if newest_ntddi:
-            for token in sorted(set(re.findall(r"NTDDI_\w+", text))):
-                if token not in ntddi and token != "NTDDI_VERSION":
-                    text = re.sub(r"\b%s\b" % token, newest_ntddi, text)
-                    total += 1
-                    print("fix_sdk_paths: %s %s -> %s"
-                          % (ninja.name, token, newest_ntddi))
+        # NTDDI macros the installed SDK does not define -> numeric
+        # value of the newest defined level (or the fallback above).
+        for token in sorted(set(re.findall(r"NTDDI_\w+", text))):
+            if token not in ntddi and token != "NTDDI_VERSION":
+                text, n = re.subn(r"\b%s\b" % token, ntddi_value, text)
+                total += n
+                print("fix_sdk_paths: %s %s -> %s (%d occurrence(s))"
+                      % (ninja.name, token, ntddi_value, n))
         # environment.*: ensure INCLUDE/LIB carry the installed SDK dirs
         if ninja.name.startswith("environment."):
             additions = {
