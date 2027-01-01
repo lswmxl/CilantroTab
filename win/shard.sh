@@ -1,30 +1,28 @@
 #!/usr/bin/env bash
-# Windows patched-150 dual-rule kernel: 4-way sharded checkpointed relay.
+# Windows patched-158 tri-rule kernel: 4-way sharded checkpointed relay.
 #
 # Roles (env ROLE): setup | shard (SHARD_INDEX 0..3) | merge
 #   setup  fresh tree via win/setup.py, short compile, snapshot leg 1 to
-#          build-state-150-win, trigger a production round. Refuses to run
+#          build-state-158-win, trigger a production round. Refuses to run
 #          over an existing committed snapshot.
 #   shard  restore snapshot, compile a disjoint .obj slice, upload changed
-#          files + .ninja_log/.ninja_deps to build-state-150-shards-win.
+#          files + .ninja_log/.ninja_deps to build-state-158-shards-win.
 #   merge  restore snapshot, overlay shard outputs, merge ninja log/deps,
 #          self-compile chrome/chromedriver for the rest of the budget,
 #          verify remaining-edge reduction >= 50, then snapshot leg+1
 #          (state.json last = commit point) and trigger the next round.
-#          remaining=0 packages kernel150-result-win-r2 instead.
-# r2 delta (deviceMemory/Intl/canvas) is injected into the restored
-# snapshot tree by win/delta_r3.py in shard and merge roles; the old
-# kernel150-result-win release is preserved untouched.
+#          remaining=0 packages kernel158-result-win instead.
+# Fingerprint patches are baked into kernel158/core; no delta injection.
 #
 # Runs in Git Bash on windows-latest; WORK uses mixed D:/ paths so both
 # bash tools and native python.exe accept them.
 set -uo pipefail
 
 REPO="${GITHUB_REPOSITORY:?}"
-STATE_TAG="build-state-150-win"
-SHARDS_TAG="build-state-150-shards-win"
-RESULT_TAG="kernel150-result-win-r3"
-RESULT_FILE="fingerprint-chromium-150.0.7871.186-windows-x64.zip"
+STATE_TAG="build-state-158-win"
+SHARDS_TAG="build-state-158-shards-win"
+RESULT_TAG="kernel158-result-win"
+RESULT_FILE="fingerprint-chromium-158.0.8127.107-windows-x64.zip"
 ROLE="${ROLE:?}"
 SHARD_INDEX="${SHARD_INDEX:-0}"
 NSHARDS=4
@@ -226,6 +224,8 @@ save_snapshot() {
       --exclude='build/src/third_party/rust-toolchain-x64' \
       --exclude='build/src/third_party/rust-toolchain-x86' \
       --exclude='build/src/third_party/rust-toolchain-arm' \
+      --exclude='build/src/third_party/rust-toolchain-x64-dev' \
+      --exclude='build/src/out/crubit' \
       build \
     | zstd -T0 -3 -q | split -b 1900m -a 3 - "$parts_dir/${prefix}.tar.zst." \
     || return 1
@@ -248,7 +248,7 @@ json.dump({"leg": leg, "progress": progress, "parts": parts},
           open(os.path.join(d, "state.json"), "w"))
 print("state.json:", len(parts), "parts")
 PYEOF
-  ensure_release "$STATE_TAG" "build state win150 (internal)" || return 1
+  ensure_release "$STATE_TAG" "build state win158 (internal)" || return 1
   local f
   for f in "$parts_dir"/${prefix}.tar.zst.*; do
     upload_retry "$f" "$STATE_TAG" || return 1
@@ -274,8 +274,8 @@ PYEOF
 trigger_next_round() {
   local i
   for i in 1 2 3 4 5; do
-    if gh workflow run kernel150-win.yml --repo "$REPO" \
-         --ref kernel150-win -f mode=production; then
+    if gh workflow run kernel158-win.yml --repo "$REPO" \
+         --ref kernel158-win -f mode=production; then
       log "next production round triggered"
       return 0
     fi
@@ -347,7 +347,6 @@ run_setup() {
 # ------------------------------------------------------------ shard role
 run_shard() {
   restore_base
-  python win/delta_r3.py "$SRC" "$WORK/kernel150/core/patches/extra/fingerprint" || exit 1
   python win/shard.py plan "$OUT" "$SHARD_INDEX" "$NSHARDS" "$WORK/plan.json" \
     || exit 1
   python win/shard.py manifest "$OUT" "$WORK/manifest.json" || exit 1
@@ -391,7 +390,7 @@ PYEOF
   local asset="shard-${ROUND_ID}-${SHARD_INDEX}.tar.zst"
   tar -cf - -C "$pkg" . | zstd -T0 -3 -q > "$WORK/$asset" || exit 1
   ls -la "$WORK/$asset"
-  ensure_release "$SHARDS_TAG" "shard outputs win150 (internal)" || exit 1
+  ensure_release "$SHARDS_TAG" "shard outputs win158 (internal)" || exit 1
   upload_retry "$WORK/$asset" "$SHARDS_TAG" "--clobber" || exit 1
   cp "$pkg/shard-result.json" "$WORK/shard-result.json"
   log "shard $SHARD_INDEX done: $changed_count changed files as $asset"
@@ -406,7 +405,7 @@ run_package() {
   local i ok=0
   for i in 1 2 3; do
     if gh release create "$RESULT_TAG" --repo "$REPO" \
-         --title "fingerprint-chromium 150 dual-rule windows x64 (personal build)" \
+         --title "fingerprint-chromium 158 tri-rule windows x64 (personal build)" \
          --notes "Self-built Windows kernel, unsigned. Personal use; delete after download."; then
       ok=1; break
     fi
@@ -455,7 +454,6 @@ PYEOF
 
 run_merge() {
   restore_base
-  python win/delta_r3.py "$SRC" "$WORK/kernel150/core/patches/extra/fingerprint" || exit 1
   apply_tail_link_fixup
   local before after
   before="$(remaining_edges)"
@@ -546,7 +544,7 @@ json.dump({"base_leg": int(sys.argv[2]),
 PYEOF
   cat "$WORK/merge-result.json"; echo
   echo "::notice::merge remaining before=$before after=$after reduction=$((before - after))"
-  ensure_release "$SHARDS_TAG" "shard outputs win150 (internal)" || true
+  ensure_release "$SHARDS_TAG" "shard outputs win158 (internal)" || true
   cp "$WORK/merge-result.json" "$WORK/merge-result-${ROUND_ID}.json"
   upload_retry "$WORK/merge-result-${ROUND_ID}.json" "$SHARDS_TAG" \
     "--clobber" || true

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Fresh-tree setup for the Windows patched-150 kernel relay.
+"""Fresh-tree setup for the Windows patched-158 kernel relay.
 
 Mirrors the setup half of ungoogled-chromium-windows build.py at tag
-150.0.7871.186-1.1 (clone via core clone.py, windows downloads, prune,
-unpack, core+windows patches, domain substitution, rust-toolchain copy,
-args.gn, gn bootstrap+gen, bindgen) and stops before ninja so the relay
-can snapshot the tree and shard the compile. The wrapper's
-ungoogled-chromium directory must already be replaced with kernel150/core
-(the workflow does that). Verified against that tag's build.py: there is
-no crubit step; bindgen is the last setup step.
+158.0.8127.107-1.1 (clone via core clone.py + MINIBRANCH, windows
+downloads, prune, unpack, core+windows patches, domain substitution,
+rust-toolchain copy incl. rustc-dev, args.gn incl. v8_metagen libclang
+paths, gn bootstrap+gen, bindgen, Crubit cc_bindings_from_rs) and stops
+before ninja so the relay can snapshot the tree and shard the compile.
+The wrapper's ungoogled-chromium directory must already be replaced
+with kernel158/core (the workflow does that). The 158 wrapper added
+MINIBRANCH generation, rustc-dev, v8_metagen args and the Crubit build
+versus the 150 wrapper; all four are mirrored here.
 
 Every subprocess step carries an explicit timeout so a hang fails the leg
 instead of burning the whole job.
@@ -53,7 +55,7 @@ def main():
     version = (ROOT / "ungoogled-chromium" / "chromium_version.txt") \
         .read_text().strip()
     log("core chromium_version=%s" % version)
-    if version != "150.0.7871.186":
+    if version != "158.0.8127.107":
         raise RuntimeError("unexpected core version %s" % version)
 
     SRC.mkdir(parents=True, exist_ok=True)
@@ -75,6 +77,12 @@ def main():
         run_step("clone-retry", clone_cmd, timeout=5400, cwd=ROOT)
     if not (SRC / "BUILD.gn").exists():
         raise RuntimeError("clone did not produce build/src/BUILD.gn")
+    # 1b. MINIBRANCH (the 'minibranch' DEPS hook, which clone.py does
+    #     not run; 158 wrapper build.py generates it explicitly).
+    run_step("minibranch",
+             [sys.executable, SRC / "build" / "util" / "lastchange.py",
+              "--minibranch-out", SRC / "build" / "util" / "MINIBRANCH"],
+             timeout=600, cwd=ROOT)
 
     # 2. Windows downloads (LLVM, ninja, git, node, rust, ...) via 7-Zip.
     extractors = {ExtractorEnum.SEVENZIP: USE_REGISTRY,
@@ -101,7 +109,7 @@ def main():
     log("unpacking downloads")
     downloads.unpack_downloads(info_win, CACHE, None, SRC, extractors)
 
-    # 5. Patches: core (incl. fingerprint dual-rule) then windows-specific.
+    # 5. Patches: core (incl. fingerprint tri-rule) then windows-specific.
     log("applying core patches")
     patches.apply_patches(
         patches.generate_patches_from_series(
@@ -136,6 +144,14 @@ def main():
                     shutil.copytree(cp_src, cp_dst, dirs_exist_ok=True)
                 else:
                     shutil.copy2(cp_src, cp_dst)
+    # rustc-dev (rustc_private crates for the x64 host, needed by Crubit)
+    dev_src = SRC / "third_party" / "rust-toolchain-x64-dev"
+    for cp_src in dev_src.glob("*/lib/*"):
+        cp_dst = rust_dst / "lib" / cp_src.name
+        if cp_src.is_dir():
+            shutil.copytree(cp_src, cp_dst, dirs_exist_ok=True)
+        else:
+            shutil.copy2(cp_src, cp_dst)
     with open(rust_dst / "INSTALLED_VERSION", "w") as f:
         subprocess.run([str(SRC / "third_party" / "rust-toolchain-x64" /
                             "rustc" / "bin" / "rustc.exe"), "--version"],
@@ -148,6 +164,26 @@ def main():
     gn_flags = (ROOT / "ungoogled-chromium" / "flags.gn") \
         .read_text(encoding=ENCODING)
     gn_flags += "\n" + (ROOT / "flags.windows.gn").read_text(encoding=ENCODING)
+    # Point V8 metagen at the local libclang and Python cindex bindings
+    # (158 wrapper build.py does this; requires pip clang==21.1.7,
+    # installed by win/prereqs.ps1). NOTE: absolute runner paths land in
+    # args.gn inside the snapshot; later legs run on the same runner
+    # image layout (D:\\a\\<repo>\\<repo>), and gn regen on a path
+    # change would rewrite them -- same assumption as the rest of the
+    # snapshot tree.
+    import importlib.util
+    clang_spec = importlib.util.find_spec("clang")
+    if clang_spec is None or not clang_spec.submodule_search_locations:
+        raise RuntimeError("Python clang bindings not found; "
+                           "pip install clang==21.1.7 (prereqs.ps1)")
+    libclang_dll = (SRC / "third_party" / "llvm-build" / "Release+Asserts"
+                    / "bin" / "libclang.dll")
+    libclang_bindings_dir = Path(
+        list(clang_spec.submodule_search_locations)[0]).parent
+    gn_flags += ('\nv8_metagen_libclang_so="%s"\n'
+                 % libclang_dll.resolve().as_posix())
+    gn_flags += ('v8_metagen_libclang_bindings_dir="%s"\n'
+                 % libclang_bindings_dir.resolve().as_posix())
     (out_dir / "args.gn").write_text(gn_flags, encoding=ENCODING)
     log("args.gn written")
 
@@ -165,13 +201,43 @@ def main():
               "--fail-on-unused-args"],
              timeout=1200, cwd=SRC, env=env)
 
-    # 10. bindgen (last setup step in the 150 wrapper; no crubit).
+    # 10. bindgen.
     run_step("bindgen",
              [sys.executable, r"tools\rust\build_bindgen.py", "--skip-test"],
              timeout=1800, cwd=SRC, env=env)
     bindgen = SRC / "third_party" / "rust-toolchain" / "bin" / "bindgen.exe"
     if not bindgen.exists():
         raise RuntimeError("bindgen.exe missing after build_bindgen.py")
+
+    # 11. Crubit's cc_bindings_from_rs (rust_crubit_root in
+    #     flags.windows.gn; new in the 158 wrapper). Built once in setup;
+    #     the exe + dlls live under third_party/rust-toolchain/crubit/bin
+    #     inside the snapshot, out/crubit (cargo target) is excluded.
+    crubit_root = SRC / "third_party" / "rust-toolchain" / "crubit"
+    crubit_exe = crubit_root / "bin" / "cc_bindings_from_rs.exe"
+    if not crubit_exe.exists():
+        rust_bin = (SRC / "third_party" / "rust-toolchain" / "bin").resolve()
+        crubit_target = (SRC / "out" / "crubit").resolve()
+        crubit_env = dict(env)
+        crubit_env["RUSTC"] = str(rust_bin / "rustc.exe")
+        crubit_env["CARGO_HOME"] = str(crubit_target / "cargo_home")
+        crubit_env["RUSTFLAGS"] = "-Ctarget-feature=+crt-static"
+        run_step("crubit",
+                 [rust_bin / "cargo.exe", "build", "--release", "--locked",
+                  "-p", "cc_bindings_from_rs", "--bin", "cc_bindings_from_rs",
+                  "--manifest-path",
+                  (crubit_root / "lib" / "third_party" / "crubit"
+                   / "Cargo.toml").resolve(),
+                  "--target-dir", crubit_target],
+                 timeout=3600, cwd=SRC, env=crubit_env)
+        crubit_exe.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(crubit_target / "release" / "cc_bindings_from_rs.exe",
+                     crubit_exe)
+        for dll in rust_bin.glob("*.dll"):
+            shutil.copy2(dll, crubit_exe.parent / dll.name)
+        subprocess.run([str(crubit_exe), "--help"],
+                       stdout=subprocess.DEVNULL, check=True, env=env)
+    log("crubit cc_bindings_from_rs present")
 
     (ROOT / "build" / ".setup-done").write_text(version + "\n")
     get_logger().info("setup complete")

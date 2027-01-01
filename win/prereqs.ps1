@@ -1,4 +1,4 @@
-# Prerequisites + environment logging for the Windows kernel150 relay.
+# Prerequisites + environment logging for the Windows kernel158 relay.
 # Binary-first installs with bounded retries; every tool version is logged
 # because a setup step that passes only on runners that happen to
 # preinstall a dependency is runner-dependent until proven otherwise.
@@ -76,9 +76,10 @@ if (-not (Test-Path (Join-Path $pyDir "python3.exe"))) {
     Copy-Item $py (Join-Path $pyDir "python3.exe")
     Log "created python3.exe alias in $pyDir"
 }
-python -m pip install --disable-pip-version-check "httplib2==0.22.0"
-if ($LASTEXITCODE -ne 0) { throw "pip install httplib2 failed" }
+python -m pip install --disable-pip-version-check "httplib2==0.22.0" "clang==21.1.7"
+if ($LASTEXITCODE -ne 0) { throw "pip install httplib2/clang failed" }
 python -c "import httplib2; print('httplib2', httplib2.__version__)"
+python -c "import clang.cindex; print('clang bindings ok')"
 
 # ---- 7-Zip (build.py finds it via registry; log + PATH for safety) ---
 $sevenZip = $null

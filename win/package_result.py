@@ -11,15 +11,15 @@ import sys
 import zipfile
 from pathlib import Path
 
-RESULT_FILE = "fingerprint-chromium-150.0.7871.186-windows-x64.zip"
-ROOT_NAME = "fingerprint-chromium-150.0.7871.186-windows-x64"
+RESULT_FILE = "fingerprint-chromium-158.0.8127.107-windows-x64.zip"
+ROOT_NAME = "fingerprint-chromium-158.0.8127.107-windows-x64"
 
 
 def main():
     work = Path.cwd()
     src = work / "ucw" / "build" / "src"
     out = src / "out" / "Default"
-    sys.path.insert(0, str(work / "kernel150" / "core" / "utils"))
+    sys.path.insert(0, str(work / "kernel158" / "core" / "utils"))
     import filescfg
     sys.path.pop(0)
 

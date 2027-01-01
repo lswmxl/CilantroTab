@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shard helpers for the Windows patched-150 dual-rule kernel relay.
+"""Shard helpers for the Windows patched-158 tri-rule kernel relay.
 
 Subcommands:
   plan OUTDIR SHARD NSHARDS PLANJSON
