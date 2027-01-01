@@ -128,15 +128,17 @@ install_deps() {
     fi
   fi
   # System typescript/esbuild (wrapper patches point at /usr/bin/tsc and
-  # /usr/bin/esbuild; docker image npm -g installs both).
+  # /usr/bin/esbuild; docker image npm -g installs both). Pinned:
+  # typescript 7.x changed package layout (no lib/*.d.ts) and breaks
+  # tsgo.gni inputs; 5.9.3 has lib/lib.decorators.d.ts.
   if ! command -v tsc >/dev/null 2>&1 || ! command -v esbuild >/dev/null 2>&1; then
     timeout -k 30 600 sudo env PATH="$PATH" npm install -g --no-fund --no-audit \
-      typescript esbuild || log "WARN: npm install typescript/esbuild failed"
+      typescript@5.9.3 esbuild@0.28.2 || log "WARN: npm install typescript/esbuild failed"
   fi
   if ! command -v tsc >/dev/null 2>&1 || ! command -v esbuild >/dev/null 2>&1; then
     log "tsc/esbuild still missing after npm -g; retrying with --prefix /usr/local"
     timeout -k 30 600 sudo env PATH="$PATH" npm install -g --prefix /usr/local \
-      --no-fund --no-audit typescript esbuild \
+      --no-fund --no-audit typescript@5.9.3 esbuild@0.28.2 \
       || log "WARN: npm --prefix /usr/local install failed"
     export PATH="/usr/local/bin:$PATH"
   fi
@@ -355,10 +357,21 @@ fix_link() {
 # Re-point host-tool symlinks at this runner (snapshot links may carry
 # another runner image's paths). Mirrors shared.sh setup_toolchain links.
 host_tool_links() {
-  local npm_root=""
-  if command -v npm >/dev/null 2>&1; then
-    npm_root="$(npm root -g 2>/dev/null || true)"
+  # npm global root depends on which node/npm installed the packages
+  # (system, /usr/local prefix retry, or /tmp/node24); search all.
+  local npm_root="" cand
+  for cand in "$(npm root -g 2>/dev/null || true)" \
+              /usr/local/lib/node_modules /usr/lib/node_modules \
+              /tmp/node24/lib/node_modules; do
+    if [ -n "$cand" ] && [ -d "$cand/typescript" ]; then npm_root="$cand"; break; fi
+  done
+  if [ -z "$npm_root" ]; then
+    for cand in /usr/local/lib/node_modules /usr/lib/node_modules \
+                /tmp/node24/lib/node_modules; do
+      if [ -d "$cand/esbuild" ]; then npm_root="$cand"; break; fi
+    done
   fi
+  log "npm global root for host links: ${npm_root:-none}"
   mkdir -p "$SRC/third_party/node/linux/node-linux-x64/bin"
   ln -sf "$(command -v node)" "$SRC/third_party/node/linux/node-linux-x64/bin/node"
   mkdir -p "$SRC/third_party/gperf/cipd/bin"
