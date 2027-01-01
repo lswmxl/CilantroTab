@@ -12,6 +12,18 @@ Run after snapshot restore (shard/merge) and after gn gen (setup):
     um/shared/winrt/cppwinrt include dirs
   - rewrite any phantom SDK version string to the installed version
   - replace NETFXSDK /LIBPATH entries with Kits um/ucrt lib dirs
+  - align NTDDI_* macros with the installed SDK: Chromium 158 compiles
+    with -DNTDDI_VERSION=NTDDI_WIN11_BR, but the installed SDK
+    10.0.26100.0 sdkddkver.h does not define NTDDI_WIN11_BR (it belongs
+    to the phantom 28000 SDK), so NTDDI_VERSION evaluates to 0 and
+    every windows.h TU loses NTDDI-gated declarations
+    (FILE_INFO_BY_HANDLE_CLASS, QUERY_USER_NOTIFICATION_STATE, ...).
+    Rewrite undefined NTDDI_* tokens to the newest NTDDI macro the
+    installed sdkddkver.h does define.
+  - patch environment.* (rc-wrapper reads it for INCLUDE/LIB): same
+    phantom rewrite, plus prepend installed SDK dirs to INCLUDE/LIB
+    when missing (snapshot's copy predates the vcenv prepend, so
+    rc.exe could not find windows.h).
 Idempotent; prints what it changed.
 """
 import glob
@@ -33,6 +45,18 @@ def installed_sdk_version():
     return sorted(cands)[-1]
 
 
+def defined_ntddi(inc):
+    """NTDDI_* macros the installed sdkddkver.h defines: name -> value."""
+    out = {}
+    header = inc / "shared" / "sdkddkver.h"
+    if header.exists():
+        for name, val in re.findall(
+                r"#define\s+(NTDDI_\w+)\s+(0x[0-9A-Fa-f]+)",
+                header.read_text(errors="replace")):
+            out[name] = int(val, 16)
+    return out
+
+
 def main():
     outdir = Path(sys.argv[1])
     ver = installed_sdk_version()
@@ -41,6 +65,10 @@ def main():
         return 0
     inc = KITS / "Include" / ver
     lib = KITS / "Lib" / ver
+    ntddi = defined_ntddi(inc)
+    newest_ntddi = max(ntddi, key=ntddi.get) if ntddi else None
+    if newest_ntddi:
+        print("fix_sdk_paths: newest defined NTDDI macro %s" % newest_ntddi)
     # GN writes these as "-imsvc<path>" (quote before -imsvc).
     imsvc = " ".join(
         '"-imsvc%s"' % (inc / sub)
@@ -53,7 +81,9 @@ def main():
     print("fix_sdk_paths: installed SDK %s" % ver)
 
     total = 0
-    for ninja in sorted(outdir.glob("*.ninja")):
+    targets = sorted(outdir.glob("*.ninja")) + sorted(
+        p for p in outdir.glob("environment.*") if p.is_file())
+    for ninja in targets:
         text = ninja.read_text(errors="replace")
         orig = text
         # NETFXSDK include entry -> installed SDK include dirs
@@ -74,6 +104,38 @@ def main():
                 text = text.replace(phantom, ver)
                 total += 1
                 print("fix_sdk_paths: %s %s -> %s" % (ninja.name, phantom, ver))
+        # NTDDI macros the installed SDK does not define -> newest defined
+        if newest_ntddi:
+            for token in sorted(set(re.findall(r"NTDDI_\w+", text))):
+                if token not in ntddi and token != "NTDDI_VERSION":
+                    text = re.sub(r"\b%s\b" % token, newest_ntddi, text)
+                    total += 1
+                    print("fix_sdk_paths: %s %s -> %s"
+                          % (ninja.name, token, newest_ntddi))
+        # environment.*: ensure INCLUDE/LIB carry the installed SDK dirs
+        if ninja.name.startswith("environment."):
+            additions = {
+                "INCLUDE": [str(inc / sub) for sub in
+                            ("um", "shared", "winrt", "cppwinrt", "ucrt")
+                            if (inc / sub).exists()],
+                "LIB": [str(lib / sub / "x64") for sub in ("um", "ucrt")
+                        if (lib / sub / "x64").exists()],
+            }
+            lines = text.splitlines()
+            for i, line in enumerate(lines):
+                for var, dirs in additions.items():
+                    if line.upper().startswith(var + "=") and dirs:
+                        existing = [d for d in line.split("=", 1)[1].split(";")
+                                    if d]
+                        missing = [d for d in dirs if d not in existing]
+                        if missing:
+                            lines[i] = "%s=%s" % (
+                                line.split("=", 1)[0],
+                                ";".join(missing + existing))
+                            total += 1
+                            print("fix_sdk_paths: %s prepended %d %s dir(s)"
+                                  % (ninja.name, len(missing), var))
+            text = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
         if text != orig:
             ninja.write_text(text)
             print("fix_sdk_paths: rewrote %s" % ninja.name)
