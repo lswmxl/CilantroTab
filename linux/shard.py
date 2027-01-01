@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Partition / manifest / merge helpers for the Linux kernel150 relay.
+"""Partition / manifest / merge helpers for the Linux kernel158 relay.
 
 Subcommands:
   plan OUTDIR INDEX NSHARDS PLANJSON

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Linux kernel150 relay: 4-way sharded Chromium build across Actions jobs.
+# Linux kernel158 relay: 4-way sharded Chromium build across Actions jobs.
 #
 # Roles (env ROLE):
 #   setup  gate + first-time setup. If a committed snapshot already exists
 #          this is a no-op; otherwise it fetches the portablelinux wrapper,
-#          swaps in kernel150/core, downloads sources/toolchain/sysroot,
+#          swaps in kernel158/core, downloads sources/toolchain/sysroot,
 #          runs gn gen plus a short compile, and snapshots build/ as leg 1.
 #          The shard jobs of the same run then compile from that snapshot.
 #   shard  restore snapshot, compile a disjoint slice of dirty .o edges,
@@ -13,10 +13,11 @@
 #          .ninja_deps, compile the tail itself, verify the remaining-edge
 #          reduction gate, then snapshot (state.json last) and dispatch
 #          the next production round. remaining=0 packages the tar.xz
-#          to kernel150-result-linux-r3 (old result releases preserved).
-# r3 delta (022 Intl + 023 deviceMemory/canvas + 024 canvas blend-line)
-# is injected into the restored pre-r2 snapshot tree by
-# linux/delta_r3.py in shard and merge roles.
+#          to kernel158-result-linux.
+# Fingerprint patches are baked into kernel158/core; no delta injection.
+# Setup mirrors portablelinux 158.0.8127.107-1 scripts/shared.sh:
+# rustup stable (+rustc-dev), crubit clone+build, system esbuild/
+# typescript/go/clang-format links, RUSTC_BOOTSTRAP ninja env.
 #
 # No docker: on x86_64 the wrapper's toolchain steps download prebuilt
 # clang/rust/sysroot (tools/clang/scripts/update.py, tools/rust/
@@ -31,12 +32,18 @@ MODE="${MODE:-production}"
 SHARD_INDEX="${SHARD_INDEX:-0}"
 NSHARDS=4
 ROUND_ID="${ROUND_ID:-manual}"
-STATE_TAG="build-state-150-linux"
-SHARDS_TAG="build-state-150-shards-linux"
-RESULT_TAG="kernel150-result-linux-r3"
-RESULT_FILE="fingerprint-chromium-150.0.7871.186-linux-x64.tar.xz"
+STATE_TAG="build-state-158-linux"
+SHARDS_TAG="build-state-158-shards-linux"
+RESULT_TAG="kernel158-result-linux"
+RESULT_FILE="fingerprint-chromium-158.0.8127.107-linux-x64.tar.xz"
 WRAPPER_REPO="https://github.com/ungoogled-software/ungoogled-chromium-portablelinux.git"
-WRAPPER_TAG="150.0.7871.186-1"
+WRAPPER_TAG="158.0.8127.107-1"
+CRUBIT_REV="d757594f6f7ac27c0cf9c8ea63d9136f8e1f77ae"
+# portablelinux shared.sh maybe_build env: nightly features on stable
+# rust + rustc_driver rpath for build tools. Needed by every ninja run.
+export RUSTC_BOOTSTRAP=1
+export RUSTFLAGS="${RUSTFLAGS:-} -Clink-args=-Wl,-z,origin -Clink-args=-Wl,-rpath,\$ORIGIN/../lib"
+export GOPATH="${GOPATH:-/tmp/go}" GOCACHE="${GOCACHE:-/tmp/go-build-cache}"
 MAX_LEG=80
 START_TS="$(date +%s)"
 # Compile window: shards/merge compile until DEADLINE-SNAP_RESERVE, i.e.
@@ -53,7 +60,7 @@ BASE_LEG=""
 NINJA_RC=0
 NINJA_TIMED_OUT=0
 
-log() { echo "[linux150 $(date +%H:%M:%S)] $*" >&2; }
+log() { echo "[linux158 $(date +%H:%M:%S)] $*" >&2; }
 now() { date +%s; }
 free_gb() { df -BG / | awk 'NR==2 {gsub("G","",$4); print $4}'; }
 
@@ -93,6 +100,7 @@ install_deps() {
   # pkg-config/bison/flex), gn's pkg-config probes, and the Qt shims.
   timeout -k 30 1200 sudo apt-get install -y -qq --no-install-recommends \
     ninja-build zstd xz-utils gperf pkg-config bison flex yasm \
+    clang-format golang-go \
     python3-jinja2 libglib2.0-dev libnss3-dev libatk1.0-dev \
     libatk-bridge2.0-dev libcups2-dev libdrm-dev libxkbcommon-dev \
     libxcomposite-dev libxdamage-dev libxfixes-dev libxrandr-dev \
@@ -103,16 +111,39 @@ install_deps() {
     libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev mesa-common-dev \
     qtbase5-dev qt6-base-dev \
     || log "WARN: apt-get install failed/timed out"
-  if ! command -v node >/dev/null 2>&1; then
-    log "node missing; downloading official binary"
-    timeout -k 30 300 curl -fsSL -o /tmp/node.tar.xz \
-      https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz \
-      && sudo tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
-      || log "WARN: node download failed"
+  # 158 wrapper docker uses Node 24; enforce >=22 with official binary.
+  local node_major=0
+  if command -v node >/dev/null 2>&1; then
+    node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+  fi
+  if [ "${node_major:-0}" -lt 22 ] 2>/dev/null; then
+    log "node major ${node_major:-none} < 22; downloading Node 24 binary"
+    if timeout -k 30 300 curl -fsSL -o /tmp/node.tar.xz \
+         https://nodejs.org/dist/v24.12.0/node-v24.12.0-linux-x64.tar.xz \
+       && mkdir -p /tmp/node24 \
+       && tar -xJf /tmp/node.tar.xz -C /tmp/node24 --strip-components=1; then
+      export PATH="/tmp/node24/bin:$PATH"
+    else
+      log "WARN: node download failed"
+    fi
+  fi
+  # System typescript/esbuild (wrapper patches point at /usr/bin/tsc and
+  # /usr/bin/esbuild; docker image npm -g installs both).
+  if ! command -v tsc >/dev/null 2>&1 || ! command -v esbuild >/dev/null 2>&1; then
+    timeout -k 30 600 sudo env PATH="$PATH" npm install -g --no-fund --no-audit \
+      typescript esbuild || log "WARN: npm install typescript/esbuild failed"
+  fi
+  if command -v tsc >/dev/null 2>&1 && [ ! -e /usr/bin/tsc ]; then
+    sudo ln -sf "$(command -v tsc)" /usr/bin/tsc || true
+  fi
+  if command -v esbuild >/dev/null 2>&1 && [ ! -e /usr/bin/esbuild ]; then
+    sudo ln -sf "$(command -v esbuild)" /usr/bin/esbuild || true
   fi
   log_versions
   command -v ninja >/dev/null && command -v zstd >/dev/null \
-    && command -v node >/dev/null && command -v gperf >/dev/null
+    && command -v node >/dev/null && command -v gperf >/dev/null \
+    && command -v go >/dev/null && command -v tsc >/dev/null \
+    && command -v esbuild >/dev/null
 }
 
 log_versions() {
@@ -254,7 +285,12 @@ save_snapshot() {
   rm -rf "$parts_dir"; mkdir -p "$parts_dir"
   local prefix="s${START_TS}"
   log "snapshotting build tree (leg $leg, $progress); disk free $(free_gb) GB"
-  tar --exclude 'build/download_cache' -cf - -C "$UCL" build \
+  tar --exclude 'build/download_cache' \
+      --exclude 'build/src/crubit/.git' \
+      --exclude 'build/src/crubit/target' \
+      --exclude 'build/src/rustup/registry' \
+      --exclude 'build/src/rustup/git' \
+      -cf - -C "$UCL" build \
     | zstd -T0 -3 -q | split -b 1900m -a 3 - "$parts_dir/${prefix}.tar.zst." \
     || return 1
   ls -la "$parts_dir"
@@ -276,7 +312,7 @@ json.dump({"leg": leg, "progress": progress, "parts": parts},
           open(os.path.join(d, "state.json"), "w"))
 print("state.json:", len(parts), "parts")
 PYEOF
-  ensure_release "$STATE_TAG" "kernel150 linux build state (internal)" || return 1
+  ensure_release "$STATE_TAG" "kernel158 linux build state (internal)" || return 1
   local f
   for f in "$parts_dir"/${prefix}.tar.zst.*; do
     upload_retry "$f" "$STATE_TAG" || return 1
@@ -308,15 +344,58 @@ fix_link() {
   fi
 }
 
-ensure_toolchain() {
-  local rust="$SRC/third_party/rust-toolchain"
-  local llvm_bin="$SRC/third_party/llvm-build/Release+Asserts/bin"
-  # Host-tool symlinks baked into the snapshot may point at paths that
-  # differ per runner image; always re-point node/gperf at this runner.
+# Re-point host-tool symlinks at this runner (snapshot links may carry
+# another runner image's paths). Mirrors shared.sh setup_toolchain links.
+host_tool_links() {
+  local npm_root=""
+  if command -v npm >/dev/null 2>&1; then
+    npm_root="$(npm root -g 2>/dev/null || true)"
+  fi
   mkdir -p "$SRC/third_party/node/linux/node-linux-x64/bin"
   ln -sf "$(command -v node)" "$SRC/third_party/node/linux/node-linux-x64/bin/node"
   mkdir -p "$SRC/third_party/gperf/cipd/bin"
   ln -sf "$(command -v gperf)" "$SRC/third_party/gperf/cipd/bin/gperf"
+  if command -v go >/dev/null 2>&1; then
+    mkdir -p "$SRC/third_party/dawn/tools/golang/linux-amd64/bin"
+    ln -sf "$(command -v go)" "$SRC/third_party/dawn/tools/golang/linux-amd64/bin/go"
+  fi
+  if command -v clang-format >/dev/null 2>&1; then
+    mkdir -p "$SRC/buildtools/linux64-format"
+    ln -sf "$(command -v clang-format)" "$SRC/buildtools/linux64-format/clang-format"
+  fi
+  if command -v tsc >/dev/null 2>&1; then
+    mkdir -p "$SRC/third_party/typescript/linux-amd64/src/lib"
+    ln -sf "$(command -v tsc)" "$SRC/third_party/typescript/linux-amd64/src/lib/tsc"
+  fi
+  if [ -n "$npm_root" ] && [ -d "$npm_root/esbuild" ]; then
+    mkdir -p "$SRC/third_party/devtools-frontend/src/node_modules"
+    rm -rf "$SRC/third_party/devtools-frontend/src/node_modules/esbuild"
+    ln -s "$npm_root/esbuild" \
+      "$SRC/third_party/devtools-frontend/src/node_modules/esbuild"
+  fi
+  if [ -n "$npm_root" ] && [ -d "$npm_root/typescript" ]; then
+    mkdir -p "$SRC/third_party/node/node_modules"
+    rm -rf "$SRC/third_party/node/node_modules/typescript"
+    ln -s "$npm_root/typescript" "$SRC/third_party/node/node_modules/typescript"
+  fi
+  if [ -d "$SRC/crubit" ]; then
+    mkdir -p "$SRC/third_party/rust-toolchain/crubit/lib/third_party"
+    rm -rf "$SRC/third_party/rust-toolchain/crubit/lib/third_party/crubit"
+    ln -s "$SRC/crubit" \
+      "$SRC/third_party/rust-toolchain/crubit/lib/third_party/crubit"
+  fi
+}
+
+ensure_toolchain() {
+  local rust="$SRC/third_party/rust-toolchain"
+  local llvm_bin="$SRC/third_party/llvm-build/Release+Asserts/bin"
+  host_tool_links
+  if [ -d "$SRC/rustup/bin" ]; then
+    export RUSTUP_HOME="$SRC/rustup" CARGO_HOME="$SRC/rustup"
+    case ":$PATH:" in *":$SRC/rustup/bin:"*) ;; *) export PATH="$SRC/rustup/bin:$PATH";; esac
+  fi
+  [ -x "$rust/crubit/bin/cc_bindings_from_rs" ] \
+    || { log "ERROR: crubit cc_bindings_from_rs missing (setup must build it)"; return 1; }
   fix_link "$rust/rustc/bin/rustc" "$rust/bin/rustc"
   fix_link "$rust/cargo/bin/cargo" "$rust/bin/cargo"
   fix_link "$rust/rustfmt-preview/bin/rustfmt" "$rust/bin/rustfmt"
@@ -404,9 +483,9 @@ run_setup() {
     rm -rf "$UCL"; sleep 30
   done
   [ -d "$UCL" ] || { log "ERROR: wrapper clone failed"; exit 1; }
-  # Swap the wrapper's core submodule for our patched dual-rule core.
+  # Swap the wrapper's core submodule for our patched tri-rule core.
   rm -rf "$UCL/ungoogled-chromium"
-  cp -r "$WORK/kernel150/core" "$UCL/ungoogled-chromium"
+  cp -r "$WORK/kernel158/core" "$UCL/ungoogled-chromium"
   log "core chromium_version: $(cat "$UCL/ungoogled-chromium/chromium_version.txt")"
 
   cd "$UCL"
@@ -419,6 +498,20 @@ run_setup() {
     -i ungoogled-chromium/downloads.ini -c build/download_cache build/src \
     || { log "ERROR: source unpack failed"; exit 1; }
   touch build/src/.downloaded.stamp
+  # Crubit sources (shared.sh fetch_sources; rev pinned by wrapper).
+  log "cloning crubit $CRUBIT_REV"
+  local cattempt
+  for cattempt in 1 2 3 4 5; do
+    rm -rf build/src/crubit
+    if timeout -k 30 900 git clone -q \
+         https://chromium.googlesource.com/external/github.com/google/crubit.git \
+         build/src/crubit \
+       && ( cd build/src/crubit && git checkout -q "$CRUBIT_REV" \
+            && rm -f rust-toolchain.toml ); then break; fi
+    log "WARN: crubit clone failed (attempt $cattempt)"
+    sleep 30
+  done
+  [ -d build/src/crubit ] || { log "ERROR: crubit clone failed"; exit 1; }
   log "pruning + applying patches (core + portablelinux)"
   timeout -k 60 1800 ./ungoogled-chromium/utils/prune_binaries.py \
     build/src ungoogled-chromium/pruning.list \
@@ -433,8 +526,29 @@ run_setup() {
     || { log "ERROR: domain substitution failed"; exit 1; }
   touch build/src/.domsub.stamp
 
+  # Rustup stable inside the tree (shared.sh install_rustup); the
+  # toolchain persists in the snapshot, args.gn points at it.
+  log "installing rustup stable + components"
+  export RUSTUP_HOME="$SRC/rustup" CARGO_HOME="$SRC/rustup"
+  local rattempt
+  for rattempt in 1 2 3; do
+    if timeout -k 30 1200 bash -c \
+         'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- --no-modify-path -y --default-toolchain stable' \
+       && timeout -k 30 1200 "$SRC/rustup/bin/rustup" component add \
+            rust-src rustc-dev llvm-tools rustfmt; then break; fi
+    log "WARN: rustup install failed (attempt $rattempt)"
+    sleep 30
+  done
+  local rust_tc="$SRC/rustup/toolchains/stable-x86_64-unknown-linux-gnu"
+  [ -x "$rust_tc/bin/rustc" ] || { log "ERROR: rustup stable missing"; exit 1; }
+  export PATH="$SRC/rustup/bin:$PATH"
+  log "rustup rustc: $("$rust_tc/bin/rustc" --version)"
+
   mkdir -p "$OUT"
   cat ungoogled-chromium/flags.gn flags.linux.gn > "$OUT/args.gn"
+  printf 'rust_sysroot_absolute="%s/"\n' "$rust_tc" >> "$OUT/args.gn"
+  printf 'rustc_version="%s"\n' \
+    "$("$rust_tc/bin/rustc" --version | awk '{print $2}')" >> "$OUT/args.gn"
   printf 'target_cpu = "x64"\nv8_target_cpu = "x64"\n' >> "$OUT/args.gn"
   log "args.gn:"; cat "$OUT/args.gn"
 
@@ -463,10 +577,19 @@ run_setup() {
   ( cd "$SRC" && timeout -k 60 3600 ./build/linux/sysroot_scripts/install-sysroot.py --arch=x64 ) \
     || { log "ERROR: install-sysroot.py failed"; exit 1; }
 
-  mkdir -p "$SRC/third_party/node/linux/node-linux-x64/bin"
-  ln -sf "$(command -v node)" "$SRC/third_party/node/linux/node-linux-x64/bin/node"
-  mkdir -p "$SRC/third_party/gperf/cipd/bin"
-  ln -sf "$(command -v gperf)" "$SRC/third_party/gperf/cipd/bin/gperf"
+  host_tool_links
+  # Build Crubit cc_bindings_from_rs (shared.sh setup_toolchain tail).
+  log "building crubit cc_bindings_from_rs"
+  ( cd "$SRC/third_party/rust-toolchain/crubit/lib/third_party/crubit" \
+    && export CARGO_TARGET_DIR=target \
+    && export RUSTFLAGS="${RUSTFLAGS:-} -Clink-args=-Wl,-z,origin -Clink-args=-Wl,-rpath,$rust_tc/lib/rustlib/x86_64-unknown-linux-gnu/lib" \
+    && timeout -k 60 2400 cargo build --locked --release \
+         -p cc_bindings_from_rs --bin cc_bindings_from_rs \
+    && install -Dm755 -t "$SRC/third_party/rust-toolchain/crubit/bin/" \
+         target/release/cc_bindings_from_rs ) \
+    || { log "ERROR: crubit build failed"; exit 1; }
+  "$SRC/third_party/rust-toolchain/crubit/bin/cc_bindings_from_rs" --help \
+    >/dev/null 2>&1 || log "WARN: cc_bindings_from_rs --help nonzero"
 
   local llvm_bin="$SRC/third_party/llvm-build/Release+Asserts/bin"
   export CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
@@ -525,7 +648,6 @@ run_shard() {
   install_deps || log "WARN: some host tools missing; continuing to toolchain check"
   restore_base
   ensure_toolchain || exit 1
-  python3 linux/delta_r3.py "$SRC" "$WORK/kernel150/core/patches/extra/fingerprint" || exit 1
   python3 linux/shard.py plan "$OUT" "$SHARD_INDEX" "$NSHARDS" "$WORK/plan.json" || exit 1
   # An empty plan while ninja still has work means the partitioner is
   # broken; fail loudly instead of uploading an empty shard tarball.
@@ -580,7 +702,7 @@ PYEOF
   local asset="shard-${ROUND_ID}-${SHARD_INDEX}.tar.zst"
   tar -cf - -C "$pkg" . | zstd -T0 -3 -q > "$WORK/$asset" || exit 1
   ls -la "$WORK/$asset"
-  ensure_release "$SHARDS_TAG" "kernel150 linux shard outputs (internal)" || exit 1
+  ensure_release "$SHARDS_TAG" "kernel158 linux shard outputs (internal)" || exit 1
   upload_retry "$WORK/$asset" "$SHARDS_TAG" "--clobber" || exit 1
   cp "$pkg/shard-result.json" "$WORK/shard-result.json"
   log "shard $SHARD_INDEX done: $changed_count changed files as $asset"
@@ -590,7 +712,7 @@ PYEOF
 run_package() {
   log "package phase"
   local stage="$WORK/pkg-stage"
-  local dirname="fingerprint-chromium-150.0.7871.186-linux-x64"
+  local dirname="fingerprint-chromium-158.0.8127.107-linux-x64"
   rm -rf "$stage"; mkdir -p "$stage/$dirname"
   local files="chrome chrome_100_percent.pak chrome_200_percent.pak
     chrome_crashpad_handler chromedriver chrome-wrapper icudtl.dat
@@ -624,7 +746,7 @@ json.dump({"file": os.path.basename(fp), "sha256": h.hexdigest(),
            "size": os.path.getsize(fp)}, open(sys.argv[2], "w"))
 print(open(sys.argv[2]).read())
 PYEOF
-  ensure_release "$RESULT_TAG" "fingerprint-chromium 150 dual-rule linux x64" || exit 1
+  ensure_release "$RESULT_TAG" "fingerprint-chromium 150 tri-rule linux x64" || exit 1
   upload_retry "$WORK/$RESULT_FILE" "$RESULT_TAG" "--clobber" || exit 1
   upload_retry "$WORK/result.json" "$RESULT_TAG" "--clobber" || exit 1
   log "result published to $RESULT_TAG"
@@ -640,7 +762,6 @@ run_merge() {
     log "ERROR: base leg $BASE_LEG reached MAX_LEG $MAX_LEG; stopping relay"
     exit 1
   fi
-  python3 linux/delta_r3.py "$SRC" "$WORK/kernel150/core/patches/extra/fingerprint" || exit 1
   local before
   before="$(remaining_edges)"
   log "remaining edges before merge: $before"
@@ -722,7 +843,7 @@ json.dump({"mode": sys.argv[2], "base_leg": int(sys.argv[3]),
 PYEOF
   cat "$WORK/merge-result.json"; echo
   echo "::notice::merge remaining before=$before after=$after reduction=$((before - after))"
-  ensure_release "$SHARDS_TAG" "kernel150 linux shard outputs (internal)" || true
+  ensure_release "$SHARDS_TAG" "kernel158 linux shard outputs (internal)" || true
   cp "$WORK/merge-result.json" "$WORK/merge-result-${ROUND_ID}.json"
   upload_retry "$WORK/merge-result-${ROUND_ID}.json" "$SHARDS_TAG" "--clobber" || true
 
@@ -745,8 +866,8 @@ PYEOF
   log "triggering next production round"
   local i
   for i in 1 2 3 4 5; do
-    if gh workflow run kernel150-linux.yml --repo "$REPO" \
-        --ref kernel150-linux -f mode=production; then
+    if gh workflow run kernel158-linux.yml --repo "$REPO" \
+        --ref kernel158-linux -f mode=production; then
       log "next round dispatched"
       return 0
     fi

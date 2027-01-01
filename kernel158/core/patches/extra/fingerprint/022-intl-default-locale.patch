@@ -1,0 +1,95 @@
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -28,6 +28,7 @@
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocation[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintTimezone[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintGpuRule[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLanguage[];
+ }
+ 
+ #endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -56,4 +56,9 @@
+ // other value) is the native 158 table.
+ const char kFingerprintGpuRule[] = "fingerprint-gpu-rule";
+ 
++// Exact profile language (e.g. "de-DE") forwarded by the browser process to
++// renderers so the ICU default locale (Intl) follows the profile language
++// instead of the system locale / a pak-truncated application locale.
++const char kFingerprintLanguage[] = "fingerprint-language";
++
+ }  // namespace switches
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3847,6 +3847,19 @@
+       GetContentClient()->browser()->GetApplicationLocale();
+   command_line->AppendSwitchASCII(switches::kLang, locale);
+ 
++  // CilantroTab: forward the exact profile language from the browser
++  // command line (--lang as passed by the client). The application locale
++  // above may be region-truncated by locale-pak resolution (de-DE -> de)
++  // or, on Linux, derived from the system environment; the renderer uses
++  // this exact value for its ICU default locale so Intl follows the
++  // profile. navigator.language/Accept-Language are unaffected.
++  if (browser_command_line.HasSwitch(switches::kFingerprint) &&
++      browser_command_line.HasSwitch(switches::kLang)) {
++    command_line->AppendSwitchASCII(
++        switches::kFingerprintLanguage,
++        browser_command_line.GetSwitchValueASCII(switches::kLang));
++  }
++
+   // A non-empty RendererCmdPrefix implies that Zygote is disabled.
+   if (!base::CommandLine::ForCurrentProcess()
+            ->GetSwitchValueNative(switches::kRendererCmdPrefix)
+diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -36,6 +36,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "components/performance_manager/scenario_api/performance_scenario_memory.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/startup_metric_utils/renderer/startup_metric_utils.h"
+ #include "content/child/memory_coordinator/child_memory_coordinator.h"
+ #include "content/common/content_constants_internal.h"
+@@ -181,6 +182,25 @@
+   chromeos::system::EnableCoreSchedulingIfAvailable();
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++  // CilantroTab: make the ICU default locale (Intl) follow the exact
++  // profile language forwarded by the browser process. This runs after
++  // the Linux zygote fork and before Blink/V8 initialization, mirroring
++  // the ChromeOS block above. Without the switch, behaviour is stock.
++  if (command_line.HasSwitch(switches::kFingerprintLanguage)) {
++    const std::string fingerprint_locale =
++        command_line.GetSwitchValueASCII(switches::kFingerprintLanguage);
++    if (!fingerprint_locale.empty()) {
++      // 158 replaced SetICUDefaultLocale(string) with the pass-key
++      // SetDefaultIcuLocale(key, LanguageTag); RendererMain is friended.
++      std::optional<base::i18n::LanguageTag> lang_tag =
++          base::i18n::GetLanguageTagFromString(fingerprint_locale);
++      if (lang_tag.has_value()) {
++        base::i18n::SetDefaultIcuLocale(
++            base::i18n::DefaultIcuLocaleSetterKey(), *lang_tag);
++      }
++    }
++  }
++
+   InitializeSkia();
+ 
+ #if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -242,6 +242,7 @@
+     "//components/metrics:single_sample_metrics",
+     "//components/performance_manager/scenario_api",
+     "//components/startup_metric_utils",
++    "//components/ungoogled:ungoogled_switches",
+     "//components/url_formatter",
+     "//components/variations:variations_mojom",
+     "//components/variations/net",
