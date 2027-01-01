@@ -445,6 +445,19 @@ remaining_edges() {
   fi
 }
 
+# Diagnostic: dump the full dry-run dirty list and upload it to the
+# shards release so watch rounds can see which edges re-dirty on
+# restore (net progress stalled at single digits while ~723 edges
+# reappear every round). Non-fatal.
+dump_dirty() {
+  local label="$1"
+  local f="$WORK/dirty-${label}-${ROUND_ID}.txt"
+  ( cd "$SRC" && timeout -k 30 900 ninja -n -C out/Default chrome chromedriver ) > "$f" 2>&1 || true
+  log "dirty list $label: $(wc -l < "$f" | tr -d ' ') lines"
+  ensure_release "$SHARDS_TAG" "kernel158 linux shard outputs (internal)" || true
+  upload_retry "$f" "$SHARDS_TAG" "--clobber" || true
+}
+
 # Run ninja until budget_end (epoch); sets NINJA_RC / NINJA_TIMED_OUT.
 run_ninja_until() {
   local budget_end="$1" logfile="$2"; shift 2
@@ -784,6 +797,7 @@ run_merge() {
   local before
   before="$(remaining_edges)"
   log "remaining edges before merge: $before"
+  dump_dirty before
   [ "$before" != "-1" ] || { log "ERROR: cannot measure remaining edges"; exit 1; }
 
   local dl="$WORK/.shard-dl"
@@ -860,6 +874,7 @@ json.dump({"mode": sys.argv[2], "base_leg": int(sys.argv[3]),
            "shards_present": [int(x) for x in sys.argv[6].split()]},
           open(sys.argv[1], "w"))
 PYEOF
+  dump_dirty after
   cat "$WORK/merge-result.json"; echo
   echo "::notice::merge remaining before=$before after=$after reduction=$((before - after))"
   ensure_release "$SHARDS_TAG" "kernel158 linux shard outputs (internal)" || true
