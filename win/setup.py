@@ -189,6 +189,29 @@ def main():
 
     env = build_env()
 
+    # 8b. VS18 vcvars advertises Windows SDK 10.0.28000.0 include/lib
+    # dirs that do not exist on the runner; setup_toolchain.py (run by
+    # gn gen via exec_script, invoking vcvars itself) hard-fails on
+    # them. Patch it to drop nonexistent include/lib entries instead.
+    stc = SRC / "build" / "toolchain" / "win" / "setup_toolchain.py"
+    stc_text = stc.read_text(encoding=ENCODING)
+    raise_block = """                    for part in setting.split(';'):
+                        if not os.path.exists(part) and len(part) != 0:
+                            raise Exception(
+                                'Path "%s" from environment variable "%s" does not exist. '
+                                'Make sure the necessary SDK is installed.'
+                                % (part, envvar)
+                            )"""
+    filter_block = """                    setting = ';'.join(
+                        part for part in setting.split(';')
+                        if len(part) == 0 or os.path.exists(part))"""
+    if raise_block in stc_text:
+        stc.write_text(stc_text.replace(raise_block, filter_block),
+                       encoding=ENCODING)
+        log("setup_toolchain.py patched: drop nonexistent SDK paths")
+    else:
+        log("WARN: setup_toolchain.py raise block not found; unpatched")
+
     # 9. GN bootstrap + gen.
     run_step("gn-bootstrap",
              [sys.executable, r"tools\gn\bootstrap\bootstrap.py",
