@@ -94,6 +94,8 @@ jobs:
       - name: Install prerequisites
         timeout-minutes: 30
         run: |
+          exec > >(tee prereqs-log.txt) 2>&1
+          set -x
           export HOMEBREW_NO_AUTO_UPDATE=1
           # binary-first: runner tools, then official binaries, brew bottles last
           # 158 wrapper downloads Node 24.12 into the tree; host node >=22
@@ -166,6 +168,8 @@ jobs:
           # it as "no committed snapshot" and starts fresh.
           {
             echo "run ${{ github.run_id }} sha ${{ github.sha }} setup failed"
+            echo "=== prereqs-log.txt (tail 300) ==="
+            tail -300 prereqs-log.txt 2>/dev/null || echo "(no prereqs log)"
             echo "=== setup-log.txt (tail 3000) ==="
             tail -3000 setup-log.txt 2>/dev/null || echo "(no setup log)"
           } > "fail-arm-setup-${{ github.run_id }}.txt"

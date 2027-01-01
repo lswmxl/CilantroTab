@@ -111,6 +111,8 @@ jobs:
       - name: Install prerequisites
         timeout-minutes: 30
         run: |
+          exec > >(tee prereqs-log.txt) 2>&1
+          set -x
           export HOMEBREW_NO_AUTO_UPDATE=1
           # binary-first: runner tools, then official binaries, brew bottles last
           # 158 wrapper downloads Node 24.12 into the tree; host node >=22
@@ -187,6 +189,8 @@ jobs:
         run: |
           {
             echo "run ${{ github.run_id }} sha ${{ github.sha }} shard ${{ matrix.shard }} failed"
+            echo "=== prereqs-log.txt (tail 200) ==="
+            tail -200 prereqs-log.txt 2>/dev/null || echo "(no prereqs log)"
             echo "=== shard-log.txt (tail 300) ==="
             tail -300 shard-log.txt 2>/dev/null || echo "(no shard log)"
             echo "=== shard-ninja-log.txt (tail 200) ==="
@@ -268,6 +272,8 @@ jobs:
       - name: Install prerequisites
         timeout-minutes: 30
         run: |
+          exec > >(tee prereqs-log.txt) 2>&1
+          set -x
           export HOMEBREW_NO_AUTO_UPDATE=1
           # binary-first: runner tools, then official binaries, brew bottles last
           # 158 wrapper downloads Node 24.12 into the tree; host node >=22
@@ -342,6 +348,8 @@ jobs:
         run: |
           {
             echo "run ${{ github.run_id }} sha ${{ github.sha }} merge failed"
+            echo "=== prereqs-log.txt (tail 200) ==="
+            tail -200 prereqs-log.txt 2>/dev/null || echo "(no prereqs log)"
             echo "=== merge-log.txt (tail 400) ==="
             tail -400 merge-log.txt 2>/dev/null || echo "(no merge log)"
           } > "fail-arm-merge-${{ github.run_id }}.txt"
