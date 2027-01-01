@@ -47,6 +47,21 @@ def build_env():
         if "=" in line:
             key, _, value = line.partition("=")
             env[key] = value
+    # VS18 runner image: vcvars64 puts a Windows SDK version in
+    # INCLUDE/LIB that is not actually installed (10.0.28000.0), and
+    # gn's setup_toolchain.py hard-fails on the nonexistent path.
+    # Drop nonexistent entries from the search-path variables.
+    for var in ("INCLUDE", "LIB", "LIBPATH"):
+        for key in list(env):
+            if key.upper() == var:
+                kept = [d for d in env[key].split(";")
+                        if d and Path(d).exists()]
+                dropped = [d for d in env[key].split(";")
+                           if d and not Path(d).exists()]
+                if dropped:
+                    print("vcenv: dropping nonexistent %s entries: %s"
+                          % (key, dropped), flush=True)
+                env[key] = ";".join(kept)
     env["DEPOT_TOOLS_WIN_TOOLCHAIN"] = "0"
     # ninja fails if TMP/TEMP point at missing directories
     for var in ("TMP", "TEMP"):
