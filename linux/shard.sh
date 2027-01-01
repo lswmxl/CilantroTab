@@ -130,15 +130,15 @@ install_deps() {
   # System typescript/esbuild (wrapper patches point at /usr/bin/tsc and
   # /usr/bin/esbuild; docker image npm -g installs both). Pinned:
   # typescript 7.x changed package layout (no lib/*.d.ts) and breaks
-  # tsgo.gni inputs; 5.9.3 has lib/lib.decorators.d.ts.
+  # tsgo.gni inputs; 6.0.3 has lib/lib.decorators.d.ts.
   if ! command -v tsc >/dev/null 2>&1 || ! command -v esbuild >/dev/null 2>&1; then
     timeout -k 30 600 sudo env PATH="$PATH" npm install -g --no-fund --no-audit \
-      typescript@5.9.3 esbuild@0.28.2 || log "WARN: npm install typescript/esbuild failed"
+      typescript@6.0.3 esbuild@0.28.2 || log "WARN: npm install typescript/esbuild failed"
   fi
   if ! command -v tsc >/dev/null 2>&1 || ! command -v esbuild >/dev/null 2>&1; then
     log "tsc/esbuild still missing after npm -g; retrying with --prefix /usr/local"
     timeout -k 30 600 sudo env PATH="$PATH" npm install -g --prefix /usr/local \
-      --no-fund --no-audit typescript@5.9.3 esbuild@0.28.2 \
+      --no-fund --no-audit typescript@6.0.3 esbuild@0.28.2 \
       || log "WARN: npm --prefix /usr/local install failed"
     export PATH="/usr/local/bin:$PATH"
   fi
