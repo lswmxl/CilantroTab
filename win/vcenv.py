@@ -62,6 +62,32 @@ def build_env():
                     print("vcenv: dropping nonexistent %s entries: %s"
                           % (key, dropped), flush=True)
                 env[key] = ";".join(kept)
+    # Dropping the phantom SDK leaves INCLUDE/LIB without Kits um/shared
+    # (only ucrt + NETFXSDK survive), and every TU including windows.h
+    # fails. Prepend the actually-installed SDK's dirs so header/lib
+    # search is consistent. build.ninja's baked -imsvc list is aligned
+    # separately by win/fix_sdk_paths.py.
+    kits = Path(r"C:\Program Files (x86)\Windows Kits\10")
+    versions = sorted(
+        d.name for d in (kits / "Include").glob("10.*")
+        if (d / "um" / "windows.h").exists()) if (kits / "Include").exists() else []
+    if versions:
+        ver = versions[-1]
+        print("vcenv: installed Windows SDK %s" % ver, flush=True)
+        additions = {
+            "INCLUDE": [str(kits / "Include" / ver / sub)
+                        for sub in ("um", "shared", "winrt", "cppwinrt", "ucrt")],
+            "LIB": [str(kits / "Lib" / ver / sub / "x64")
+                    for sub in ("um", "ucrt")],
+        }
+        for var, dirs in additions.items():
+            dirs = [d for d in dirs if Path(d).exists()]
+            if not dirs:
+                continue
+            key = next((k for k in env if k.upper() == var), var)
+            existing = [d for d in env.get(key, "").split(";") if d]
+            env[key] = ";".join(dirs + [d for d in existing
+                                         if d not in dirs])
     env["DEPOT_TOOLS_WIN_TOOLCHAIN"] = "0"
     # ninja fails if TMP/TEMP point at missing directories
     for var in ("TMP", "TEMP"):

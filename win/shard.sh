@@ -207,6 +207,18 @@ ensure_release() {
   gh release view "$1" --repo "$REPO" >/dev/null 2>&1
 }
 
+upload_fail_tail() {
+  # $1 = log file, $2 = asset name. Shard jobs exit 0 even when ninja
+  # failed (salvage), so run_role.sh never publishes their tail; do it
+  # here so the watcher can read the error without auth. Best effort.
+  local src="$1" name="$2"
+  [ -f "$src" ] || return 0
+  tail -c 300000 "$src" | tr -d '\r' > "$WORK/$name" || return 0
+  ensure_release "$SHARDS_TAG" "shard outputs win158 (internal)" || return 0
+  upload_retry "$WORK/$name" "$SHARDS_TAG" "--clobber" \
+    || log "WARN: fail tail $name upload failed"
+}
+
 save_snapshot() {
   # $1 = leg, $2 = progress label; state.json uploaded last (commit point)
   local leg="$1" progress="$2"
@@ -316,6 +328,7 @@ run_setup() {
   fi
   log "no committed snapshot; running fresh setup"
   python win/setup.py || { log "ERROR: setup.py failed"; exit 1; }
+  python win/fix_sdk_paths.py "$OUT" || log "WARN: fix_sdk_paths failed"
   local remaining
   remaining="$(remaining_edges)"
   log "remaining edges after setup: $remaining"
@@ -347,6 +360,7 @@ run_setup() {
 # ------------------------------------------------------------ shard role
 run_shard() {
   restore_base
+  python win/fix_sdk_paths.py "$OUT" || log "WARN: fix_sdk_paths failed"
   python win/shard.py plan "$OUT" "$SHARD_INDEX" "$NSHARDS" "$WORK/plan.json" \
     || exit 1
   python win/shard.py manifest "$OUT" "$WORK/manifest.json" || exit 1
@@ -355,6 +369,10 @@ run_shard() {
   local prog
   prog="$(progress_of "$WORK/shard-ninja-log.txt")"
   log "shard $SHARD_INDEX ninja rc=$rc progress $prog"
+  if [ "$rc" != 0 ] && [ "$rc" != 124 ]; then
+    upload_fail_tail "$WORK/shard-ninja-log.txt" \
+      "fail-win-shard-${ROUND_ID}-${SHARD_INDEX}.txt"
+  fi
   if [ "$rc" != 0 ] && [ "$rc" != 124 ] \
      && ! grep -q '\[' "$WORK/shard-ninja-log.txt"; then
     log "ERROR: ninja failed immediately"
@@ -454,6 +472,7 @@ PYEOF
 
 run_merge() {
   restore_base
+  python win/fix_sdk_paths.py "$OUT" || log "WARN: fix_sdk_paths failed"
   apply_tail_link_fixup
   local before after
   before="$(remaining_edges)"

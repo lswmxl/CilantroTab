@@ -57,7 +57,10 @@ def remaining(src, targets, list_edges=False):
 
 
 def run(src, targets, jobs, log_path, deadline_ts):
-    cmd = [ninja_exe(src), "-j", str(jobs), "-C", "out/Default"] + targets
+    # -k 0: one failing TU must not halt the whole slice; independent
+    # edges keep compiling and the failure stays dirty for a later fix.
+    cmd = [ninja_exe(src), "-k", "0", "-j", str(jobs),
+           "-C", "out/Default"] + targets
     print("running: %s (deadline in %.0f min)" %
           (" ".join(cmd), max(0, deadline_ts - time.time()) / 60), flush=True)
     with open(log_path, "ab") as log:
