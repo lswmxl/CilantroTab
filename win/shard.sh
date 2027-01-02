@@ -80,6 +80,24 @@ snapshot_status() {
 }
 
 BASE_LEG=""
+# Idempotent source fix: patch 023 added a 4-arg ShuffleSubchannelColorData
+# call in image_data_buffer.cc, but the 158 signature takes 2 args (Intel
+# leg 5 / Linux round 27 compile error). Snapshots already carry the buggy
+# tree and patches only apply at setup, so heal the restored source here.
+fix_canvas_call() {
+  python - "$SRC/third_party/blink/renderer/platform/graphics/image_data_buffer.cc" <<'PYEOF' || { log "ERROR: canvas call fix failed"; exit 1; }
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "pixmap.info(), 0, 0"
+if old in s:
+    open(p, "w").write(s.replace(old, "pixmap.info()"))
+    print("canvas call fixed in", p)
+else:
+    print("canvas call already fixed in", p)
+PYEOF
+}
+
 restore_base() {
   rm -rf "$STATE_DL"; mkdir -p "$STATE_DL" ucw
   local i ok=0 n names
@@ -168,6 +186,7 @@ print("materialized", made, "symlinks")
 PYEOF
   fi
   rm -rf "$STATE_DL"
+  fix_canvas_call
   log "restored base leg $BASE_LEG from $STATE_TAG"
   df -h . | tail -1
 }
