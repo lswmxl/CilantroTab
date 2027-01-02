@@ -7,3 +7,4 @@ round 53198182424 shards queue-cancelled 2027-01-01T21:08Z merge queued, prequeu
 round 53201781466 shard2 success merge queued 2027-01-01T23:19Z near queue-cancel, prequeue salvage retrigger 2027-01-02T07:27+08:00
 round 53216085573 completed failure 2027-01-02T00:04Z no successor, retrigger salvage 2027-01-02T08:10+08:00
 round 53220755258 queued since 2027-01-02T00:08Z near queue-cancel, prequeue salvage retrigger 2027-01-02T08:25+08:00
+round 53222616679 shard3 success merge queued 2027-01-02T02:51Z near queue-cancel, prequeue salvage retrigger 2027-01-02T11:02+08:00
