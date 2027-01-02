@@ -512,7 +512,7 @@ run_ninja_until() {
   local budget_end="$1" logfile="$2"; shift 2
   NINJA_TIMED_OUT=0
   log "ninja $* until $(date -d "@$budget_end" +%H:%M:%S 2>/dev/null || echo "$budget_end")"
-  ( cd "$SRC" && exec ninja -j4 -C out/Default "$@" ) > "$logfile" 2>&1 &
+  ( cd "$SRC" && exec ninja -k 0 -j4 -C out/Default "$@" ) > "$logfile" 2>&1 &
   local pid=$! tick=0
   while kill -0 "$pid" 2>/dev/null; do
     tick=$((tick + 1))
@@ -534,6 +534,16 @@ run_ninja_until() {
   wait "$pid" 2>/dev/null
   NINJA_RC=$?
   log "ninja rc=$NINJA_RC timed_out=$NINJA_TIMED_OUT progress $(grep -o '\[[0-9][0-9]*/[0-9][0-9]*\]' "$logfile" 2>/dev/null | tail -1 || echo unknown)"
+}
+
+# On a real ninja failure (not budget timeout), upload the error context
+# to the shards release so the failing TU is visible without auth.
+upload_ninja_tail() {
+  [ "$NINJA_RC" != 0 ] && [ "$NINJA_TIMED_OUT" = 0 ] || return 0
+  local f="$WORK/ninja-fail-$1-${ROUND_ID:-x}.txt"
+  { grep -B2 -A8 -i 'error:' "$2" | head -c 100000; echo ---TAIL---; tail -c 50000 "$2"; } > "$f" 2>/dev/null || true
+  ensure_release "$SHARDS_TAG" "kernel158 linux shard outputs (internal)" || true
+  upload_retry "$f" "$SHARDS_TAG" "--clobber" || true
 }
 
 # ------------------------------------------------------------ setup role
@@ -745,6 +755,7 @@ run_shard() {
   python3 linux/shard.py manifest "$OUT" "$WORK/manifest.json" || exit 1
   run_ninja_until $((DEADLINE_TS - SNAP_RESERVE)) \
     "$WORK/shard-ninja-log.txt" shard_target
+  upload_ninja_tail "shard$SHARD_INDEX" "$WORK/shard-ninja-log.txt"
   if [ "$NINJA_TIMED_OUT" = 0 ] && [ "$NINJA_RC" != 0 ] \
       && ! grep -q '\[[0-9][0-9]*/' "$WORK/shard-ninja-log.txt"; then
     log "ERROR: ninja failed immediately; tail:"
@@ -903,6 +914,7 @@ run_merge() {
   if [ "$after" != 0 ] && [ "$(now)" -lt $((DEADLINE_TS - SNAP_RESERVE)) ]; then
     run_ninja_until $((DEADLINE_TS - SNAP_RESERVE)) \
       "$WORK/merge-ninja-log.txt" chrome chromedriver
+    upload_ninja_tail merge "$WORK/merge-ninja-log.txt"
     if [ "$NINJA_TIMED_OUT" = 0 ] && [ "$NINJA_RC" != 0 ] \
         && ! grep -q '\[[0-9][0-9]*/' "$WORK/merge-ninja-log.txt"; then
       log "ERROR: merge compile failed immediately; tail:"
