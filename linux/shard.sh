@@ -400,6 +400,36 @@ host_tool_links() {
     ln -s "$SRC/crubit" \
       "$SRC/third_party/rust-toolchain/crubit/lib/third_party/crubit"
   fi
+  # Backdate host-tool inputs. tsc/esbuild are npm-installed fresh on
+  # every runner and the links above are recreated per job, so their
+  # mtimes are always newer than snapshot outputs: every restore
+  # re-dirtied ~727 typescript/devtools ACTION edges, the merge job
+  # spent its whole compile window redoing them, and net remaining
+  # stalled at single digits per round. Pin tool mtimes to the epoch
+  # (links and targets) so restored outputs stay clean.
+  local tool
+  for tool in node gperf go clang-format tsc esbuild; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      sudo touch -h -d @0 "$(command -v "$tool")" 2>/dev/null || true
+      sudo touch -d @0 "$(readlink -f "$(command -v "$tool")")" \
+        2>/dev/null || true
+    fi
+  done
+  if [ -n "$npm_root" ]; then
+    local pkg
+    for pkg in typescript esbuild @esbuild; do
+      if [ -d "$npm_root/$pkg" ]; then
+        sudo find "$npm_root/$pkg" -exec touch -h -d @0 {} + \
+          2>/dev/null || true
+      fi
+    done
+  fi
+  touch -h -d @0 \
+    "$SRC/third_party/node/linux/node-linux-x64/bin/node" \
+    "$SRC/third_party/typescript/linux-amd64/src/lib/tsc" \
+    "$SRC/third_party/devtools-frontend/src/node_modules/esbuild" \
+    2>/dev/null || true
+  log "host tool mtimes backdated to epoch"
 }
 
 ensure_toolchain() {
