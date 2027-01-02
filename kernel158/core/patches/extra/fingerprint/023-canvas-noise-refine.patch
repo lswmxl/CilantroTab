@@ -522,7 +522,7 @@ diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b
 +       command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
 +               .find("canvas") == std::string::npos)) {
 +    StaticBitmapImage::ShuffleSubchannelColorData(pixmap.writable_addr(),
-+                                                  pixmap.info(), 0, 0);
++                                                  pixmap.info());
 +  }
 +}
 +

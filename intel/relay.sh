@@ -73,6 +73,24 @@ except Exception:
 PYEOF
 }
 
+# Idempotent source fix: patch 023 added a 4-arg ShuffleSubchannelColorData
+# call in image_data_buffer.cc, but the 158 signature takes 2 args (Intel
+# leg 5 / Linux round 27 compile error). Snapshots already carry the buggy
+# tree and patches only apply at setup, so heal the restored source here.
+fix_canvas_call() {
+  python3 - "$WORK/ucm/build/src/third_party/blink/renderer/platform/graphics/image_data_buffer.cc" <<'PYEOF' || { log "ERROR: canvas call fix failed"; exit 1; }
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "pixmap.info(), 0, 0"
+if old in s:
+    open(p, "w").write(s.replace(old, "pixmap.info()"))
+    print("canvas call fixed in", p)
+else:
+    print("canvas call already fixed in", p)
+PYEOF
+}
+
 restore_state() {
   rm -rf "$STATE_DL"; mkdir -p "$STATE_DL"
   # transient gh failures must not be read as "no state" (leg 23 fell into
@@ -158,6 +176,7 @@ restore_state() {
     log "ERROR: snapshot extract failed; aborting leg instead of fresh setup"
     exit 1
   fi
+  fix_canvas_call
   RESTORED=1
   return 0
 }
