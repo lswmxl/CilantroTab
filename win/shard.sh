@@ -88,10 +88,10 @@ fix_canvas_call() {
   python - "$SRC/third_party/blink/renderer/platform/graphics/image_data_buffer.cc" <<'PYEOF' || { log "ERROR: canvas call fix failed"; exit 1; }
 import sys
 p = sys.argv[1]
-s = open(p).read()
+s = open(p, encoding="utf-8", errors="surrogateescape").read()
 old = "pixmap.info(), 0, 0"
 if old in s:
-    open(p, "w").write(s.replace(old, "pixmap.info()"))
+    open(p, "w", encoding="utf-8", errors="surrogateescape").write(s.replace(old, "pixmap.info()"))
     print("canvas call fixed in", p)
 else:
     print("canvas call already fixed in", p)
@@ -111,12 +111,12 @@ def fix(rel, pairs):
     p = os.path.join(root, rel)
     if not os.path.exists(p):
         print("heal158: missing", p); return
-    s = open(p).read(); orig = s
+    s = open(p, encoding="utf-8", errors="surrogateescape").read(); orig = s
     for old, new in pairs:
         s = s.replace(old, new)
     s = s.replace("::::switches::", "::switches::")
     if s != orig:
-        open(p, "w").write(s); print("heal158: fixed", rel)
+        open(p, "w", encoding="utf-8", errors="surrogateescape").write(s); print("heal158: fixed", rel)
     else:
         print("heal158: already fixed", rel)
 fix("third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc", [
