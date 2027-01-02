@@ -64,11 +64,11 @@ diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/
  }
  
 +bool Element::ShouldSkipClientRectsOffset() const {
-+  if (!GetLayoutObject() || !GetLayoutObject()->Style()) {
++  if (!GetLayoutObject()) {
 +    return false;
 +  }
 +
-+  const ComputedStyle& style = *GetLayoutObject()->Style();
++  const ComputedStyle& style = GetLayoutObject()->Style();
 +
 +  // 检查是否为绝对定位
 +  if (style.GetPosition() != EPosition::kAbsolute) {

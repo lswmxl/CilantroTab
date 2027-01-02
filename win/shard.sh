@@ -98,6 +98,41 @@ else:
 PYEOF
 }
 
+# Idempotent source fix for the last three TUs (Linux round 31, remaining
+# 217): 025's using-decl sat before any include (ungoogled undeclared),
+# 018's switches:: resolves to blink::switches in 158, and 014 derefs
+# LayoutObject::Style() which now returns const ComputedStyle&. Patches
+# 014/018/025 fixed for fresh setups; heal restored snapshots here.
+heal_158_tail_tus() {
+  python - "$SRC" <<'PYEOF' || { log "ERROR: heal 158 tail TUs failed"; exit 1; }
+import os, sys
+root = sys.argv[1]
+def fix(rel, pairs):
+    p = os.path.join(root, rel)
+    if not os.path.exists(p):
+        print("heal158: missing", p); return
+    s = open(p).read(); orig = s
+    for old, new in pairs:
+        s = s.replace(old, new)
+    s = s.replace("::::switches::", "::switches::")
+    if s != orig:
+        open(p, "w").write(s); print("heal158: fixed", rel)
+    else:
+        print("heal158: already fixed", rel)
+fix("third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc", [
+    ("using ungoogled::fingerprint::kMacOSIntelWebGLConfigs;\n", ""),
+    ("base::span(kMacOSIntelWebGLConfigs)", "base::span(ungoogled::fingerprint::kMacOSIntelWebGLConfigs)"),
+])
+fix("third_party/blink/renderer/core/timezone/timezone_controller.cc", [
+    ("switches::kFingerprintTimezone", "::switches::kFingerprintTimezone"),
+])
+fix("third_party/blink/renderer/core/dom/element.cc", [
+    ("if (!GetLayoutObject() || !GetLayoutObject()->Style()) {", "if (!GetLayoutObject()) {"),
+    ("const ComputedStyle& style = *GetLayoutObject()->Style();", "const ComputedStyle& style = GetLayoutObject()->Style();"),
+])
+PYEOF
+}
+
 restore_base() {
   rm -rf "$STATE_DL"; mkdir -p "$STATE_DL" ucw
   local i ok=0 n names
@@ -187,6 +222,7 @@ PYEOF
   fi
   rm -rf "$STATE_DL"
   fix_canvas_call
+  heal_158_tail_tus
   log "restored base leg $BASE_LEG from $STATE_TAG"
   df -h . | tail -1
 }
