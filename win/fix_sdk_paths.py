@@ -130,21 +130,44 @@ def main():
                 "LIB": [str(lib / sub / "x64") for sub in ("um", "ucrt")
                         if (lib / sub / "x64").exists()],
             }
-            lines = text.splitlines()
-            for i, line in enumerate(lines):
-                for var, dirs in additions.items():
-                    if line.upper().startswith(var + "=") and dirs:
-                        existing = [d for d in line.split("=", 1)[1].split(";")
-                                    if d]
-                        missing = [d for d in dirs if d not in existing]
-                        if missing:
-                            lines[i] = "%s=%s" % (
-                                line.split("=", 1)[0],
-                                ";".join(missing + existing))
-                            total += 1
-                            print("fix_sdk_paths: %s prepended %d %s dir(s)"
-                                  % (ninja.name, len(missing), var))
-            text = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+            # environment.* is a NUL-separated environment block
+            # (tool_wrapper._GetEnv / midl.py split on '\0'), NOT
+            # newline KEY=value lines. The old line-based prepend
+            # therefore never triggered: rc/midl kept failing to
+            # find SDK headers (winresrc.h / oaidl.idl, run #15
+            # reduction 2) while this script reported 0 changes.
+            sep = "\0" if "\0" in text else "\n"
+            pairs = [p for p in text.split(sep) if p.strip()]
+            seen = set()
+            for i, pair in enumerate(pairs):
+                if "=" not in pair:
+                    print("fix_sdk_paths: %s unparsed pair: %r"
+                          % (ninja.name, pair[:120]))
+                    continue
+                key, _, value = pair.partition("=")
+                var = key.strip().upper()
+                if var in additions:
+                    print("fix_sdk_paths: %s %s=%s"
+                          % (ninja.name, var, value[:400]))
+                    seen.add(var)
+                    dirs = additions[var]
+                    existing = [d.strip().strip('"')
+                                for d in value.split(";") if d.strip()]
+                    have = {d.lower() for d in existing}
+                    missing = [d for d in dirs if d.lower() not in have]
+                    if missing:
+                        pairs[i] = "%s=%s" % (
+                            key, ";".join(missing + existing))
+                        total += 1
+                        print("fix_sdk_paths: %s prepended %d %s dir(s)"
+                              % (ninja.name, len(missing), var))
+            for var, dirs in additions.items():
+                if var not in seen and dirs:
+                    pairs.append("%s=%s" % (var, ";".join(dirs)))
+                    total += 1
+                    print("fix_sdk_paths: %s appended missing %s"
+                          % (ninja.name, var))
+            text = sep.join(pairs) + (sep + sep if sep == "\0" else "\n")
         if text != orig:
             ninja.write_text(text)
             print("fix_sdk_paths: rewrote %s" % ninja.name)

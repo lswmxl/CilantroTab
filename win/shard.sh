@@ -133,6 +133,27 @@ fix("third_party/blink/renderer/core/dom/element.cc", [
 PYEOF
 }
 
+# Idempotent source fix: base/win/windows_version.cc hard-requires the
+# phantom 10.0.28000.0 SDK (#error at line 31); the runner only has
+# 10.0.26100.0 installed. That one TU blocks base.lib and, via ninja
+# dependency closure, stalled run #15 at ~14 edges (reduction 2).
+# Neutralize the #error; headers/API surface come from the installed
+# SDK via fix_sdk_paths. Idempotent.
+heal_windows_version_sdk() {
+  python - "$SRC/base/win/windows_version.cc" <<'PYEOF' || { log "ERROR: windows_version SDK heal failed"; exit 1; }
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8", errors="surrogateescape").read()
+s2, n = re.subn(r'(?m)^\s*#error\s+Windows 10\.0\.28000\.0 SDK or higher required\.\s*$',
+                '// healed: installed SDK 10.0.26100.0 (28000 not on runner)', s)
+if n:
+    open(p, "w", encoding="utf-8", errors="surrogateescape").write(s2)
+    print("windows_version SDK check healed in", p)
+else:
+    print("windows_version SDK check already healed/absent in", p)
+PYEOF
+}
+
 restore_base() {
   rm -rf "$STATE_DL"; mkdir -p "$STATE_DL" ucw
   local i ok=0 n names
@@ -223,6 +244,7 @@ PYEOF
   rm -rf "$STATE_DL"
   fix_canvas_call
   heal_158_tail_tus
+  heal_windows_version_sdk
   log "restored base leg $BASE_LEG from $STATE_TAG"
   df -h . | tail -1
 }
@@ -396,6 +418,7 @@ run_setup() {
   fi
   log "no committed snapshot; running fresh setup"
   python win/setup.py || { log "ERROR: setup.py failed"; exit 1; }
+  heal_windows_version_sdk
   run_fix_sdk
   local remaining
   remaining="$(remaining_edges)"
